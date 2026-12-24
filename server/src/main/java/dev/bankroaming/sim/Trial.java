@@ -265,9 +265,10 @@ final class Trial {
     private void settle(World w, Result out, Pay p, Answer s, boolean inOutage, Map<String, Long> truth, Map<String, String> answers, Set<String> counted) {
         String before = answers.putIfAbsent(p.pid, s.status());
         if (before != null && !before.equals(s.status())) out.violations.add("ANSWER_CHANGED " + p.pid);
-        if (!counted.add(p.pid)) return;
         boolean ok = s.status().equals("APPROVED"), can = truth.get(p.customer) >= p.amount;
-        if (ok) truth.merge(p.customer, -p.amount, Long::sum);
+        // 답 없음으로 이미 센 결제라도 늦게 온 답이 승인이면 돈은 빠진 것이 맞다
+        if (ok && before == null) truth.merge(p.customer, -p.amount, Long::sum);
+        if (!counted.add(p.pid)) return;
         w.log(p.pid + " " + p.customer + " " + p.amount + " " + s.status() + " " + (ok ? s.authorizer() : s.reason()));
         if (inOutage) {
             out.outagePays++;
