@@ -72,11 +72,11 @@ def bad(rows):
 
 main, attack, abl, sweep, real = load("sim-main.csv"), load("sim-attack.csv"), load("sim-ablation.csv"), load("sim-sweep.csv"), load("real.csv", "policy")
 gap, reorder, relink, v1 = load("sim-gap.csv"), load("sim-reorder.csv"), load("sim-relink.csv"), load("v1/sim-sweep.csv")
-hub, double = load("sim-hub.csv"), load("sim-double.csv")
+hub, double, harsh = load("sim-hub.csv"), load("sim-double.csv"), load("sim-harsh.csv")
 forge = list(csv.DictReader(open(ROOT / "results" / "forge.csv", encoding="utf-8")))
 seeds, aseeds = len(next(iter(main.values()))), len(next(iter(attack.values())))
 # 안전장치를 끈 실험은 일부러 틀리게 한 것이라 합계에서 뺀다
-clean = [v for g in (main, attack, gap, sweep, double) for v in g.values()] + [v for k, v in hub.items() if "/" not in k] + [v for g in (abl, reorder, relink) for k, v in g.items() if k.endswith("전부 켬")]
+clean = [v for g in (main, attack, gap, sweep, double, harsh) for v in g.values()] + [v for k, v in hub.items() if "/" not in k] + [v for g in (abl, reorder, relink) for k, v in g.items() if k.endswith("전부 켬")]
 total_runs, total_bad = sum(map(len, clean)), sum(map(bad, clean))
 total_pays = sum(s(v, "outagePays") + s(v, "normalPays") for v in clean)
 loss = lambda rows: pct(rows, "attackLoss", "attackBalance")
@@ -152,6 +152,8 @@ two = [p for p in NAME if p != "NONE"]
 double_t = table(["승인 방식", "대신할 은행 1곳", "대신할 은행 2곳", "차이", "묶인 돈 (1곳 / 2곳)", "초과 지출 합계 (1곳 / 2곳)", "돈이 틀린 실험"], [
     [star(p), rate(dbl(p, 1), "outage"), rate(dbl(p, 2), "outage"), diff_ci(dbl(p, 2), dbl(p, 1), "outageApproved", "outageAffordable"), f"{tied(dbl(p, 1))} / {tied(dbl(p, 2))}",
      f"{won(s(dbl(p, 1), 'overdraft'))} / {won(s(dbl(p, 2), 'overdraft'))}", f"{bad(dbl(p, 1)) + bad(dbl(p, 2))}/{len(dbl(p, 1)) + len(dbl(p, 2))}"] for p in two])
+harsh_t = table(["승인 방식", "장애 중", "평소", "초과 지출 합계", "돈이 틀린 실험", "잡힌 오류 종류"], [
+    [star(p), rate(r, "outage"), rate(r, "normal"), won(s(r, "overdraft")), f"{bad(r)}/{len(r)}", kinds(r)] for p, r in harsh.items()])
 roam = lambda *f: [i for p in real if p != "NONE" for i in real[p] if i["fault"] in f]
 D = lambda x, y: diff_ci(main[x], main[y], "outageApproved", "outageAffordable")
 
@@ -159,7 +161,7 @@ D = lambda x, y: diff_ci(main[x], main[y], "outageApproved", "outageAffordable")
 
 이 문서는 `scripts/make-results-doc.py`가 `results/`의 파일로 만든다. 손으로 고치지 않는다. 판정 기준은 [DESIGN.md](DESIGN.md#7-실험)에 있다.
 
-설정은 시드 1~60으로 정했고, 아래 시뮬레이션 결과(8절 제외)는 모두 그때 쓰지 않은 시드(1001부터)로 냈다. 고른 설정에 유리한 시드만 보게 되는 일을 막기 위해서다.
+설정(떼어 두는 비율과 상한)은 중계 서버와 대행 은행이 하나씩이던 때 시드 1~60으로 정한 값을 그대로 썼다. 아래 시뮬레이션 결과(8절 제외)는 모두 개발할 때 쓰지 않은 시드(2001부터)로 냈다. 고른 설정에 유리한 시드만 보게 되는 일을 막기 위해서다. 따로 적지 않으면 중계 서버는 3대, 대신할 은행은 2곳이다.
 
 ## 1. 무작위 장애
 시드 {seeds}개로 만든 결제와 장애를 {len(main)}가지 방식에 똑같이 넣었다. 승인율은 실제 잔액이 충분했던 결제만 센다.
@@ -243,6 +245,13 @@ D = lambda x, y: diff_ci(main[x], main[y], "outageApproved", "outageAffordable")
 {double_t}
 
 - 예약 한도와 예약 개선판이 아닌 방식은 은행마다 따로 승인해 주므로, 대신할 은행이 늘면 초과 지출도 늘 수 있다.
+
+## 11. 메시지 유실과 중복을 심하게 했을 때
+메시지 유실을 1%에서 5%로, 중복을 2%에서 30%로 올렸다. 시드 {len(next(iter(harsh.values())))}개다. 승인율을 보려는 것이 아니라 드물게 겹치는 순간의 오류를 찾으려는 실험이다.
+
+{harsh_t}
+
+개발 중 이 종류의 오류가 실제로 나왔다. 대행 은행이 같은 요청을 겹쳐 받으면 하나에는 "원 은행이 냈다"고 답하고 다른 하나는 스스로 승인했다. 중계 서버가 이 은행에 취소를 보내지 않아 두 장부가 어긋났고, 지금은 스스로 승인하지 않았다고 답한 대행 은행에도 취소 표시를 남긴다.
 """, encoding="utf-8")
 
 block = f"""{short}
