@@ -168,6 +168,7 @@ final class Trial {
         } });
 
         w.runUntil(LENGTH);
+        w.late = 0.02;      // 장애가 끝난 뒤를 보는 것이므로 심한 지연도 함께 끝낸다
         boolean quiet = false;
         for (int i = 0; i < 180 && !quiet; i++) { w.runUntil(w.now + 1000); quiet = i > 12 && Checker.quiet(w); }
         out.tiedPct = 100 * tied[0] / tied[1];

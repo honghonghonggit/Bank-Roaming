@@ -3,8 +3,12 @@ import csv, pathlib, random, statistics
 from collections import OrderedDict
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-NAME = {"NONE": "대행 없음", "FIXED": "고정 금액(잔액 안 봄)", "RESERVED": "예약 한도", "SNAPSHOT": "마지막 잔액", "HYBRID": "혼합", "LEASE": "혼합 개선판"}
+NAME = {"NONE": "대행 없음", "FIXED": "고정 금액(잔액 안 봄)", "RESERVED": "예약 한도", "SNAPSHOT": "마지막 잔액", "HYBRID": "혼합", "ESCROW": "예약 개선판"}
 FAULT = {"CRASH": "은행이 꺼짐", "CUT_HUB": "중계 서버와만 끊김", "ISOLATE": "다른 은행과도 끊김", "KILL": "은행이 꺼짐"}
+
+
+ALL = ("outage", "normal", "direct")
+SEES = {"NONE": "-", "FIXED": "없음", "RESERVED": "떼어 준 한도", "SNAPSHOT": "잔액 전체", "HYBRID": "잔액 전체", "ESCROW": "떼어 준 한도"}
 
 
 def load(name, key="label"):
@@ -21,6 +25,11 @@ def s(rows, k):
 def pct(rows, a, b):
     d = s(rows, b)
     return 100 * s(rows, a) / d if d else 0
+
+
+def overall(rows):
+    """장애 중, 평소, 창구 출금을 모두 합친 승인율. 한쪽만 좋아 보이는 비교를 막는다."""
+    return 100 * sum(s(rows, k + "Approved") for k in ALL) / sum(s(rows, k + "Affordable") for k in ALL)
 
 
 def ci(rows, a, b, n=1000):
@@ -62,42 +71,61 @@ def bad(rows):
 
 
 main, attack, abl, sweep, real = load("sim-main.csv"), load("sim-attack.csv"), load("sim-ablation.csv"), load("sim-sweep.csv"), load("real.csv", "policy")
+gap, reorder, relink, v1 = load("sim-gap.csv"), load("sim-reorder.csv"), load("sim-relink.csv"), load("v1/sim-sweep.csv")
+forge = list(csv.DictReader(open(ROOT / "results" / "forge.csv", encoding="utf-8")))
 seeds, aseeds = len(next(iter(main.values()))), len(next(iter(attack.values())))
-total_runs = sum(len(v) for g in (main, attack, sweep) for v in g.values())
-total_bad = sum(bad(v) for g in (main, attack, sweep) for v in g.values())
-total_pays = sum(s(v, "outagePays") + s(v, "normalPays") for g in (main, attack, sweep) for v in g.values())
+# 안전장치를 끈 실험은 일부러 틀리게 한 것이라 합계에서 뺀다
+clean = [v for g in (main, attack, gap, sweep) for v in g.values()] + [v for g in (abl, reorder, relink) for k, v in g.items() if k.endswith("전부 켬")]
+total_runs, total_bad = sum(map(len, clean)), sum(map(bad, clean))
+total_pays = sum(s(v, "outagePays") + s(v, "normalPays") for v in clean)
 loss = lambda rows: pct(rows, "attackLoss", "attackBalance")
+big = lambda rows: won(max(float(x["maxOverdraft"]) for x in rows))
+star = lambda p: f"**{NAME[p]}**" if p == "ESCROW" else NAME[p]
+rate = lambda r, k: f"{pct(r, k + 'Approved', k + 'Affordable'):.1f}%"
+tied = lambda r: f"{s(r, 'tiedPct') / len(r):.1f}%"
 
-short = table(["승인 방식", "장애 중 결제 승인율", "평소 묶이는 돈", "이중 사용 공격 손실", "공격 실험에서 고객 1명 최대 초과 지출"], [
-    [("**" + NAME[p] + "**") if p == "LEASE" else NAME[p], f"{pct(r, 'outageApproved', 'outageAffordable'):.1f}%", f"{s(r, 'tiedPct') / len(r):.1f}%",
-     small(loss(attack[p])), won(max(float(x['maxOverdraft']) for x in attack[p]))] for p, r in main.items()])
+short = table(["승인 방식", "장애 중 승인율", "평소까지 합친 승인율", "평소 묶이는 돈", "이중 사용 공격 손실", "대행 은행이 아는 것"], [
+    [star(p), rate(r, "outage"), f"{overall(r):.1f}%", tied(r), small(loss(attack[p])), SEES[p]] for p, r in main.items()])
 
-m = table(["승인 방식", "장애 중 승인율 (95% 구간)", "평소 승인율", "창구 출금 성공률", "묶인 돈", "초과 지출 합계", "초과 지출 고객", "복구 뒤 전환(평균)", "돈이 틀린 실험"], [
-    [NAME[p], f"{pct(r, 'outageApproved', 'outageAffordable'):.1f}% ({ci(r, 'outageApproved', 'outageAffordable')})", f"{pct(r, 'normalApproved', 'normalAffordable'):.1f}%",
-     f"{pct(r, 'directApproved', 'directAffordable'):.1f}%", f"{s(r, 'tiedPct') / len(r):.1f}%", won(s(r, "overdraft")), f"{int(s(r, 'overdraftCustomers'))}명",
-     f"{s(r, 'recoverMsSum') / max(1, s(r, 'recovers')) / 1000:.1f}초", f"{bad(r)}/{len(r)}"] for p, r in main.items()])
+m = table(["승인 방식", "장애 중 (95% 구간)", "평소", "창구 출금", "모두 합쳐", "묶인 돈", "초과 지출 합계", "초과 지출 고객", "복구 뒤 전환(평균)", "돈이 틀린 실험"], [
+    [star(p), f"{rate(r, 'outage')} ({ci(r, 'outageApproved', 'outageAffordable')})", rate(r, "normal"), rate(r, "direct"), f"{overall(r):.2f}%", tied(r), won(s(r, "overdraft")),
+     f"{int(s(r, 'overdraftCustomers'))}명", f"{s(r, 'recoverMsSum') / max(1, s(r, 'recovers')) / 1000:.1f}초", f"{bad(r)}/{len(r)}"] for p, r in main.items()])
 
-types = ["CRASH", "CUT_HUB", "ISOLATE"]
 sub = lambda r, t: [x for x in r if x["attackType"] == t]
-a = table(["승인 방식"] + [FAULT[t] for t in types] + ["전체", "고객 1명 최대(일반 고객 포함)", "돈이 틀린 실험"], [
-    [NAME[p]] + [small(loss(sub(r, t))) for t in types] + [small(loss(r)), won(max(float(x["maxOverdraft"]) for x in r)), f"{bad(r)}/{len(r)}"] for p, r in attack.items()])
+types = ["CRASH", "CUT_HUB", "ISOLATE"]
+a = table(["승인 방식"] + [FAULT[t] for t in types] + ["전체", "고객 1명 최대 초과 지출", "돈이 틀린 실험"], [
+    [star(p)] + [small(loss(sub(r, t))) for t in types] + [small(loss(r)), big(r), f"{bad(r)}/{len(r)}"] for p, r in attack.items()])
+gaps = ["200", "500", "1000", "2000", "5000"]
+g = table(["승인 방식"] + [f"{int(t) / 1000:g}초 전" for t in gaps] + ["고객 1명 최대 초과 지출"], [
+    [star(p)] + [small(loss(sub(r, t))) for t in gaps] + [big(r)] for p, r in gap.items() if p != "NONE"])
 
-kinds = lambda rows: ", ".join(sorted({k for r in rows for k in r["violationKinds"].split("|") if k})) or "-"
-b = table(["승인 방식", "끈 안전장치", "돈이 틀린 실험", "초과 지출 합계", "잡힌 오류 종류"], [
-    [NAME[k.split("/")[0]], k.split("/")[1], f"{bad(r)}/{len(r)}", won(s(r, "overdraft")), kinds(r)] for k, r in abl.items()])
+kinds = lambda rows: ", ".join(sorted({k for x in rows for k in x["violationKinds"].split("|") if k})) or "-"
+split = lambda k: [NAME[k.split("/")[0]], k.split("/")[1]]
+b = table(["승인 방식", "끈 안전장치", "돈이 틀린 실험", "초과 지출 합계", "잡힌 오류 종류"], [split(k) + [f"{bad(r)}/{len(r)}", won(s(r, "overdraft")), kinds(r)] for k, r in abl.items()])
+t2 = lambda g: table(["승인 방식", "안전장치", "공격 손실", "고객 1명 최대 초과 지출"], [split(k) + [small(loss(r)), big(r)] for k, r in g.items()])
 
 
 def label(k):
     p = k.split("-")
     if p[0] == "RESERVED":
         return f"예약 한도 {p[1]}%"
-    if p[0] in ("HYBRID", "LEASE"):
-        return f"{NAME[p[0]]} {p[1]}% + {int(p[2])}천원"
-    return f"고정 금액 {p[1]}천원" if p[0] == "FIXED" else NAME[p[0]]
+    if p[0] == "ESCROW":
+        return f"예약 개선판 {p[1]}%, " + (f"최대 {int(p[2]) // 10}만원" if p[2] != "0" else "상한 없음")
+    if p[0] == "HYBRID":
+        return f"혼합 {p[1]}% + {int(p[2]) // 10}만원"
+    return f"고정 금액 {int(p[1]) // 10}만원" if p[0] == "FIXED" else NAME[p[0]]
 
 
-w = table(["설정", "장애 중 승인율", "평소 승인율", "묶인 돈", "초과 지출 합계"], [
-    [label(k), f"{pct(r, 'outageApproved', 'outageAffordable'):.1f}%", f"{pct(r, 'normalApproved', 'normalAffordable'):.1f}%", f"{s(r, 'tiedPct') / len(r):.1f}%", won(s(r, "overdraft"))] for k, r in sweep.items()])
+w = table(["설정", "장애 중", "평소", "창구 출금", "모두 합쳐", "묶인 돈", "초과 지출 합계"], [
+    [label(k), rate(r, "outage"), rate(r, "normal"), rate(r, "direct"), f"{overall(r):.2f}%", tied(r), won(s(r, "overdraft"))] for k, r in sweep.items()])
+
+old = lambda k: f"{k.split('-')[1]}% + {int(k.split('-')[2]) // 10}만원" if k.startswith("LEASE") else f"{k.split('-')[1]}%"
+v = table(["첫 버전의 방식", "장애 중", "모두 합쳐", "묶인 돈(표시값)", "초과 지출 합계"], [
+    [("혼합 개선판 " if k.startswith("LEASE") else "예약 한도 ") + old(k), rate(r, "outage"), f"{overall(r):.2f}%", tied(r), won(s(r, "overdraft"))] for k, r in v1.items() if k in ("RESERVED-30", "RESERVED-50", "LEASE-10-50", "LEASE-20-50", "LEASE-30-50")])
+
+f_t = table(["보낸 요청", "시도", "결과"], [[x["case"], x["tries"], (f"{x['through']}번 승인" if x["expect"] != "0" else f"{x['through']}번 통함")] for x in forge])
+f_bad = sum(int(x["through"]) for x in forge if x["expect"] == "0")
+f_n = sum(int(x["tries"]) for x in forge if x["expect"] == "0")
 
 med = lambda rows, k: statistics.median([float(x[k]) for x in rows if x[k] not in ("", "-1")] or [0])
 rr = []
@@ -106,55 +134,93 @@ for p in NAME:
     for t in ["KILL", "CUT_HUB", "ISOLATE"]:
         x = [i for i in rows if i["fault"] == t]
         none = p == "NONE"
-        rr.append([NAME[p], FAULT[t], f"{pct(x, 'outage_a_ok', 'outage_a'):.1f}%", "승인 없음" if none else f"{med(x, 'first_ok_ms'):.0f}ms", f"{med(x, 'normal_p50'):.0f} / {med(x, 'normal_p99'):.0f}ms",
+        rr.append([star(p), FAULT[t], f"{pct(x, 'outage_a_ok', 'outage_a'):.1f}%", "승인 없음" if none else f"{med(x, 'first_ok_ms'):.0f}ms", f"{med(x, 'normal_p50'):.0f} / {med(x, 'normal_p99'):.0f}ms",
                    "-" if none else f"{med(x, 'outage_p50'):.0f} / {med(x, 'outage_p99'):.0f}ms", f"{med(x, 'recover_ms') / 1000:.1f}초", f"{sum(bool(i['violations']) for i in x)}/{len(x)}"])
 real_t = table(["승인 방식", "장애", "장애 중 A은행 승인율", "첫 승인까지", "평소 응답 중간값 / 상위 1%", "장애 중 응답", "복구 뒤 전환", "돈이 틀린 실험"], rr)
-real_n = sum(len(v) for v in real.values())
-real_bad = sum(bool(i["violations"]) for v in real.values() for i in v)
+real_n = sum(len(x) for x in real.values())
+real_bad = sum(bool(i["violations"]) for x in real.values() for i in x)
 roam = lambda *f: [i for p in real if p != "NONE" for i in real[p] if i["fault"] in f]
+D = lambda x, y: diff_ci(main[x], main[y], "outageApproved", "outageAffordable")
 
 (ROOT / "docs" / "RESULTS.md").write_text(f"""# 실험 결과
 
 이 문서는 `scripts/make-results-doc.py`가 `results/`의 파일로 만든다. 손으로 고치지 않는다. 판정 기준은 [DESIGN.md](DESIGN.md#7-실험)에 있다.
+
+설정은 시드 1~60으로 정했고, 아래 시뮬레이션 결과(8절 제외)는 모두 그때 쓰지 않은 시드(1001부터)로 냈다. 고른 설정에 유리한 시드만 보게 되는 일을 막기 위해서다.
 
 ## 1. 무작위 장애
 시드 {seeds}개로 만든 결제와 장애를 {len(main)}가지 방식에 똑같이 넣었다. 승인율은 실제 잔액이 충분했던 결제만 센다.
 
 {m}
 
-- 혼합 개선판과 혼합은 평소 잔액의 15%를 떼어 두고 한도 밖 승인은 고객당 5만원까지, 예약 한도는 30%, 고정 금액은 5만원이다.
-- "돈이 틀린 실험"은 복구 뒤 장부 검사에 하나라도 걸린 실험 수다. 초과 지출은 따로 센다. 단, 예약 한도에서 초과 지출이 나거나 혼합 계열에서 고객당 상한을 넘으면 틀린 것으로 본다.
-- 같은 시드끼리 비교하면 장애 중 승인율은 혼합 개선판이 예약 한도보다 {diff_ci(main['LEASE'], main['RESERVED'], 'outageApproved', 'outageAffordable')} 높고, 마지막 잔액보다 {diff_ci(main['SNAPSHOT'], main['LEASE'], 'outageApproved', 'outageAffordable')} 낮다.
+- 떼어 두는 돈: 예약 한도 30%, 혼합 15%(한도 밖 승인은 고객당 5만원까지), 예약 개선판 50%(고객당 최대 10만원). 고정 금액은 5만원이다.
+- "돈이 틀린 실험"은 복구 뒤 장부 검사에 하나라도 걸린 실험 수다. 초과 지출은 따로 센다. 단, 예약 계열에서 초과 지출이 나거나 혼합에서 고객당 상한을 넘으면 틀린 것으로 본다.
+- 같은 시드끼리 비교한 장애 중 승인율 차이: 예약 개선판 - 예약 한도 {D('ESCROW', 'RESERVED')}, 예약 개선판 - 혼합 {D('ESCROW', 'HYBRID')}, 예약 개선판 - 마지막 잔액 {D('ESCROW', 'SNAPSHOT')}.
+- 예약 계열은 떼어 둔 돈 때문에 평소와 창구 출금에서 손해를 본다. 대행 은행과 연락이 안 될 때 떼어 둔 돈을 돌려받지 못하기 때문이다.
 
 ## 2. 이중 사용 공격
-장애를 아는 고객이 가게 결제와 창구 출금으로 같은 돈을 두 번 쓰려고 한 실험이다. 시드 {aseeds}개이고, 손실률은 공격한 고객의 잔액 합계 대비 마이너스가 된 금액이다.
+장애를 아는 고객이 가게 결제와 창구 출금으로 같은 돈을 두 번 쓰려고 한 실험이다. 시드 {aseeds}개이고, 손실률은 공격한 고객의 잔액 합계 대비 마이너스가 된 금액이다. 마지막 두 열에는 공격하지 않은 일반 고객도 들어간다.
 
 {a}
 
-- 상한은 원 은행이 아직 모르는 금액에만 걸린다. 고정 금액은 잔액을 보지 않으므로 결과가 반영될 때마다 다시 승인해서, 한 고객의 손실이 5만원을 넘을 수 있다.
-- 혼합 개선판은 공격한 고객에게서 난 손실이 {won(s(attack["LEASE"], "attackLoss"))}이다. 그래도 공격하지 않은 일반 고객 {int(s(attack["LEASE"], "overdraftCustomers"))}명에게서 합계 {won(s(attack["LEASE"], "overdraft"))}의 초과 지출이 났다. 잔액을 전달받은 뒤 연락이 끊기기 전에 나간 돈은 대행 은행이 모르기 때문이다.
+## 3. 은행이 꺼지기 직전에 돈을 뺐을 때
+고객이 전액을 창구에서 뺀 직후 은행이 꺼지고, 그 고객이 대행 은행으로 같은 금액을 결제하려 한다. 열은 출금이 장애보다 얼마나 앞섰는지다.
 
-## 3. 안전장치를 하나씩 껐을 때
-검사기가 실제로 오류를 잡는지, 각 장치가 필요한지 본다. 방식마다 시드 {len(next(iter(abl.values())))}개다.
+{g}
+
+잔액은 1초마다 전달된다. 전달되기 전에 은행이 꺼지면 대행 은행은 이미 빠진 돈을 있다고 믿는다. 예약 계열은 떼어 둔 돈을 창구에서 뺄 때 대행 은행의 한도를 먼저 줄이므로 이런 틈이 없다.
+
+## 4. 안전장치를 하나씩 껐을 때
+### 무작위 장애
+방식마다 시드 {len(next(iter(abl.values())))}개다.
 
 {b}
 
-## 4. 한도와 상한을 바꿨을 때
-시드 {len(next(iter(sweep.values())))}개다. 공격은 넣지 않았다.
+예약 계열은 처음부터 "반영 후 재개"와 "잔액 번호 확인"을 쓰지 않으므로 꺼도 같다. 나머지 방식에서도 무작위 장애만으로는 두 장치의 효과가 잘 드러나지 않아, 필요할 만한 상황을 따로 만들었다.
+
+### 반영 후 재개: 은행은 켜졌는데 대행 은행과는 6초 더 끊겨 있을 때
+장애 중에 전액을 결제한 고객이 은행이 켜지자마자 또 결제한다. 시드 {len(next(iter(relink.values())))}개다.
+
+{t2(relink)}
+
+### 잔액 번호 확인: 메시지 순서가 심하게 바뀔 때
+고객이 여러 번에 나눠 전액을 뺀 뒤 은행이 꺼지고, 메시지의 30%가 최대 4초 늦는다. 시드 {len(next(iter(reorder.values())))}개다.
+
+{t2(reorder)}
+
+## 5. 설정을 바꿨을 때
+시드 {len(next(iter(sweep.values())))}개다. 공격은 넣지 않았다. 잔액을 보고 승인하는 방식은 공격이 없으면 승인율이 더 높다는 점을 함께 봐야 한다.
 
 {w}
 
-## 5. 실제 서버
-은행 3개와 중계 서버를 각각 프로세스로 띄우고 초당 약 60건을 보내면서 A은행에 8초 동안 장애를 냈다. 칸마다 {len([i for i in real['LEASE'] if i['fault'] == 'KILL'])}번 반복했고 시간은 반복의 중간값이다. 잔액을 넉넉히 줘서 승인율은 "이어지는가"만 본다. 서버와 DB, 부하 발생기가 모두 한 컴퓨터(CPU 4개)에서 돌아 응답 시간은 참고용이다.
+## 6. 위조와 재전송
+실제 서버에 보낸 뒤 고객 잔액이 맞는지까지 확인했다. 정상 결제도 함께 보내, 모두 거절해서 통과한 것이 아님을 확인했다.
+
+{f_t}
+
+## 7. 실제 서버
+은행 3개와 중계 서버를 각각 프로세스로 띄우고 초당 약 60건을 보내면서 A은행에 8초 동안 장애를 냈다. 칸마다 {len([i for i in real['ESCROW'] if i['fault'] == 'KILL'])}번 반복했고 시간은 반복의 중간값이다. 잔액을 넉넉히 줘서 승인율은 "이어지는가"만 본다. 서버와 DB, 부하 발생기가 모두 한 컴퓨터(CPU 4개)에서 돌아 응답 시간은 참고용이다.
 
 {real_t}
+
+## 8. 첫 버전의 개선판을 버린 이유
+첫 버전의 "혼합 개선판"은 잔액을 알려 주고, 연락이 끊기면 두 은행이 서로의 몫을 남겨 두는 방식이었다. 아래는 그때의 결과다(시드 1~60).
+
+{v}
+
+- 묶인 돈이 절반이라고 소개했지만, 연락이 끊겼을 때 남겨 두는 돈은 세지 않은 값이었다. 평소까지 합친 승인율로 보면 예약 한도와 차이가 작았다.
+- 초과 지출이 0원이 되지 않았고, 대행 은행에 잔액 전체를 알려 줘야 했다.
+- 남은 초과 지출을 없애려고 "돈을 빼기 전에 대행 은행에 먼저 알린다"는 규칙을 더하면 결국 예약 한도와 같은 구조가 된다는 것을 설계하다가 알았다. 그래서 잔액 전달과 시간 규칙을 없애고, 예약 한도에 고객당 상한과 원 은행에 물어보기만 더했다.
 """, encoding="utf-8")
 
 block = f"""{short}
 
-- **무작위 장애 {seeds}가지**를 모든 방식에 똑같이 넣었습니다. 설정을 바꾼 실험과 공격 실험까지 합쳐 {total_runs:,}번, 결제 {int(total_pays):,}건을 돌렸고 복구 뒤 장부가 틀린 경우는 {total_bad}번입니다.
-- **실제 서버 실험 {real_n}번**에서 장부가 틀린 경우는 {real_bad}번입니다. 대행하는 방식에서 장애 뒤 첫 승인까지는 중간값으로 A은행을 강제로 껐을 때 {med(roam('KILL'), 'first_ok_ms'):.0f}ms, 연결만 끊었을 때 {med(roam('CUT_HUB', 'ISOLATE'), 'first_ok_ms'):.0f}ms였습니다. 끊긴 쪽은 답을 0.8초 기다린 뒤 넘기기 때문에 더 걸립니다.
-- 승인율은 잔액이 충분했던 결제만 센 값이고, 공격 손실은 공격한 고객의 잔액 합계 대비 비율입니다. 마지막 열에는 공격하지 않은 일반 고객도 들어갑니다. 혼합 개선판도 일반 고객에게서는 소액의 초과 지출이 남습니다."""
+- **예약 계열은 초과 지출이 0원이고 잔액을 다른 은행에 알리지 않습니다.** 대신 평소 돈을 떼어 두므로, 평소까지 합친 승인율은 잔액을 보고 승인하는 방식보다 낮습니다. 공격이 없다면 마지막 잔액 방식이 가장 많이 승인합니다.
+- **예약 개선판이 모든 면에서 나은 것은 아닙니다.** 예약 한도와 비교하면 장애 중 승인율은 {pct(main['ESCROW'], 'outageApproved', 'outageAffordable') - pct(main['RESERVED'], 'outageApproved', 'outageAffordable'):+.1f}%p, 창구 출금 성공률은 {pct(main['ESCROW'], 'directApproved', 'directAffordable') - pct(main['RESERVED'], 'directApproved', 'directAffordable'):+.1f}%p, 모두 합치면 {overall(main['ESCROW']) - overall(main['RESERVED']):+.1f}%p입니다. 장애 때를 위해 평소를 조금 내준 선택입니다.
+- **무작위 장애 {seeds}가지**를 모든 방식에 똑같이 넣었습니다. 공격과 설정을 바꾼 실험까지 {total_runs:,}번, 결제 {int(total_pays):,}건을 돌렸고 복구 뒤 장부가 틀린 경우는 {total_bad}번입니다.
+- **실제 서버 실험 {real_n}번**에서 장부가 틀린 경우는 {real_bad}번입니다. 장애 뒤 첫 승인까지는 중간값으로 A은행을 강제로 껐을 때 {med(roam('KILL'), 'first_ok_ms'):.0f}ms, 연결만 끊었을 때 {med(roam('CUT_HUB', 'ISOLATE'), 'first_ok_ms'):.0f}ms였습니다. 끊긴 쪽은 답을 0.8초 기다린 뒤 넘깁니다.
+- **위조와 재전송 {f_n}번** 중 통한 것은 {f_bad}번입니다.
+- 승인율은 잔액이 충분했던 결제만 센 값이고, 공격 손실은 공격한 고객의 잔액 합계 대비 비율입니다."""
 p = ROOT / "README.md"
 t = p.read_text(encoding="utf-8")
 i, j = t.index("<!-- results:start"), t.index("<!-- results:end -->")

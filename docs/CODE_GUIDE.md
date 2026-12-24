@@ -29,11 +29,17 @@
 
 `ackAdvices`는 "반영됐다"는 답과 새 잔액을 한 트랜잭션에서 처리한다. 나누면 `pending_credit`은 줄었는데 잔액은 옛날 값인 순간이 생긴다.
 
-## 5. 연락 확인 (혼합 개선판)
-`BankService`의 "연락 확인" 부분이다. `confirmedAt`은 원 은행이 질문을 보낸 시각, `heardAt`은 대행 은행이 그 질문을 받은 시각이다. 보낸 시각이 항상 먼저이므로 1초를 똑같이 세면 원 은행이 먼저 조심하기 시작한다. 재시작하면 `started`가 원 은행을 "모름"으로, 대행 은행을 "방금 들음"으로 되돌린다. 둘 다 안전한 쪽이다.
+한도가 모자라면 예약 개선판은 `NEED_HOME`을 돌려준다. 그러면 `BankServer.standin`이 원 은행에 물어보고, 답이 없을 때만 `lastTry=true`로 다시 불러 거절한다. 원 은행이 승인했다면 `VIA_HOME`으로 답해서, 돈을 낸 곳이 대행 은행이 아니라 원 은행으로 기록된다.
+
+## 5. 서명
+- `core/Sign.java`: P-256 서명과 확인.
+- `Msg.Order.signedBy`: 고객이 서명한 내용(번호, 은행, 고객, 금액)과 요청이 같은지 본다. `withdraw`와 `authorizeStandin`은 상태를 남기기 전에 이걸 먼저 확인한다. 나중에 하면 가짜 요청이 결제 번호를 차지해 진짜 결제를 막을 수 있다.
+- `applyOne`: 대행 결과에 붙은 고객 서명을 확인하고, 틀리면 `dispute`에 남긴다.
+- `core/Net.java`의 `guard`: 서버 사이 요청의 서명, 시각, 역할을 확인한다. 응답 서명에는 요청 서명이 들어가서 다른 요청의 응답을 가져다 붙일 수 없다.
+- `BankServer.same`: 본문에 적힌 은행과 서명한 은행이 같은지 본다. 서명이 맞아도 C은행이 "나는 B은행"이라고 적어 보낼 수 있기 때문이다.
 
 ## 6. 은행 상태
-`HubService.heartbeat`가 상태를 바꾼다. UP → (연속 3번 답 없음) → DOWN → (답이 옴) → CATCHUP → (밀린 결과 20건 이하) → CUTOVER → (0건) → UP. `accept`는 상태 행을 공유 잠금으로 읽어서, CUTOVER로 바뀐 뒤에 옛 상태를 보고 대행으로 가는 결제가 없게 한다.
+`HubService.heartbeat`가 상태를 바꾼다. UP → (연속 3번 답 없음) → DOWN → (답이 옴) → CATCHUP → (밀린 결과 20건 이하) → CUTOVER → (0건) → UP. 잔액을 보고 대행하는 방식만 CATCHUP과 CUTOVER를 거치고, 예약 계열은 DOWN에서 바로 UP으로 간다(`Policy.needsGate`). `accept`는 상태 행을 공유 잠금으로 읽어서, CUTOVER로 바뀐 뒤에 옛 상태를 보고 대행으로 가는 결제가 없게 한다.
 
 ## 7. 시뮬레이터
 `sim/World.java`가 가상 시계와 네트워크, `sim/Trial.java`가 결제와 장애 생성, `sim/Checker.java`가 검사다. `call`에서 요청과 응답이 따로 사라질 수 있어서, 보낸 쪽은 처리됐는지 알 수 없다. 틀린 시드는 `mode=replay`로 시간순 기록과 함께 다시 돌린다.
