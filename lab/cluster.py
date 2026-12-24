@@ -117,14 +117,21 @@ class Cluster:
     def block(self, node, peers):
         http(node, "/dev/block", peers)
 
-    def reset(self, policy, pct, cap, customers):
-        # 앞 실험의 한도 알림이 비운 DB에 섞여 들지 않게, 한도 채우기를 멈추고 밀린 일이 끝난 뒤에 비운다
+    def reset(self, policy, pct, cap, customers, rest=3):
+        # 앞 실험의 결제나 한도 알림이 비운 DB에 섞여 들면 장부가 틀린 것처럼 보인다.
+        # 한도 채우기를 멈추고 밀린 일이 끝나기를 기다린 뒤, 오가던 메시지가 모두 끝날 만큼 쉬고 한 번 더 비운다.
         for b in BANKS:
             http(b, "/dev/policy", {"policy": "NONE", "quotaPct": 0, "cap": 0, "customers": {}, "keys": {}})
         end = time.time() + 5
         while time.time() < end and any((http(b, "/dev/audit", timeout=10) or {"open": 1})["open"] for b in BANKS):
             time.sleep(0.2)
+        if rest:
+            self._clear("NONE", 0, 0, {b: {} for b in BANKS})
+            time.sleep(rest)
         self.policy = f"{policy},{pct},{cap}"      # 껐다 켜도 같은 방식으로 뜬다
+        self._clear(policy, pct, cap, customers)
+
+    def _clear(self, policy, pct, cap, customers):
         for h in HUBS:
             http(h, "/dev/reset", {"roaming": policy != "NONE", "gate": policy in ("FIXED", "SNAPSHOT", "HYBRID")}, 20)
         keys = {b: {c: public(customer_key(c)) for c in customers[b]} for b in BANKS}

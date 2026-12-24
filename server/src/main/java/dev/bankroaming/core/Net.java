@@ -10,6 +10,7 @@ import java.security.PrivateKey;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.util.ContentCachingResponseWrapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -21,6 +22,12 @@ import tools.jackson.databind.json.JsonMapper;
 public final class Net {
     /** 이보다 오래된 요청은 버린다. 그 안에 다시 보낸 요청은 번호 덕분에 두 번 처리되지 않는다. */
     static final long FRESH_MS = 10_000;
+    /**
+     * 한꺼번에 처리하는 요청 수. 막 켜진 서버는 아직 느린데 밀린 요청이 한꺼번에 몰려, 제한이 없으면 메모리가 모자라 다시 멈춘다.
+     * 넘치면 서명을 확인하기 전에 바로 503으로 돌려보낸다. 보낸 쪽은 "답 없음"으로 보고 같은 번호로 다시 보내므로 돈은 틀리지 않는다.
+     */
+    private static final int SERVER_CALLS = 48, SHOP_CALLS = 400;
+    private final Semaphore serverCalls = new Semaphore(SERVER_CALLS), shopCalls = new Semaphore(SHOP_CALLS);
     private final String self;
     private final PrivateKey key;
     private final Map<String, String> urls = new LinkedHashMap<>(), publicKeys = new HashMap<>();
@@ -82,20 +89,30 @@ public final class Net {
         return new OncePerRequestFilter() {
             @Override protected void doFilterInternal(HttpServletRequest q, HttpServletResponse s, FilterChain c) throws IOException, ServletException {
                 String path = q.getRequestURI();
-                if (!path.startsWith("/hub/") && !path.startsWith("/hubs/") && !path.startsWith("/peer/")) { c.doFilter(q, s); return; }
+                boolean server = path.startsWith("/hub/") || path.startsWith("/hubs/") || path.startsWith("/peer/");
+                if (!server && !path.equals("/payments") && !path.equals("/direct/pay")) { c.doFilter(q, s); return; }
+                var room = server ? serverCalls : shopCalls;
+                if (!room.tryAcquire()) { s.setStatus(503); return; }
+                boolean cut = false;
+                try { if (server) cut = fromServer(path, q, s, c); else c.doFilter(q, s); } finally { room.release(); }
+                if (!cut) return;
+                // 실험에서 연결을 끊은 상대. 답이 없는 것처럼 보이게 한다. 기다리는 동안 자리를 차지하지 않는다.
+                try { Thread.sleep(1500); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                s.setStatus(503);
+            }
+
+            /** 끊어 둔 상대가 보낸 것이면 아무것도 하지 않고 true를 준다. */
+            private boolean fromServer(String path, HttpServletRequest q, HttpServletResponse s, FilterChain c) throws IOException, ServletException {
                 String from = q.getHeader("X-From"), time = q.getHeader("X-Time"), sig = q.getHeader("X-Sig");
                 byte[] body = q.getInputStream().readAllBytes();
                 boolean role = from != null && !from.equals(self) && (path.startsWith("/peer/") ? banks : hubs).contains(from);
-                if (!role || !fresh(time) || !Sign.ok(publicKeys.get(from), requestText(from, self, path, time, body), sig)) { s.setStatus(401); return; }
-                if (blocked.contains(from)) {
-                    try { Thread.sleep(1500); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-                    s.setStatus(503);
-                    return;
-                }
+                if (!role || !fresh(time) || !Sign.ok(publicKeys.get(from), requestText(from, self, path, time, body), sig)) { s.setStatus(401); return false; }
+                if (blocked.contains(from)) return true;
                 var out = new ContentCachingResponseWrapper(s);
                 c.doFilter(new Replay(q, body), out);
                 out.setHeader("X-Sig", Sign.sign(key, responseText(sig, out.getContentAsByteArray())));
                 out.copyBodyToResponse();
+                return false;
             }
         };
     }

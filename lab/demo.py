@@ -35,7 +35,7 @@ def auto():
 def reset(policy):
     pct, cap = POLICIES[policy]
     state["policy"] = policy
-    cluster.reset(policy, pct, cap, CUSTOMERS)
+    cluster.reset(policy, pct, cap, CUSTOMERS, rest=0)      # 결제 번호가 매번 달라 섞여도 장부에 영향이 없다
 
 
 def power_on(n):
