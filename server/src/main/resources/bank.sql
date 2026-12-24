@@ -4,8 +4,7 @@ create table if not exists account (
   balance bigint not null,
   held bigint not null default 0 check (held >= 0),   -- 대행 은행에 떼어 준 한도. 고객은 balance - held 만 쓸 수 있다
   version bigint not null default 1,                  -- 바뀔 때마다 1 증가. 늦게 도착한 옛 잔액을 가려낸다
-  snap_sent bigint not null default 0,
-  pubkey text, key_sent boolean not null default false, -- 고객 서명을 확인할 공개키
+  pubkey text,                                        -- 고객 서명을 확인할 공개키
   min_balance bigint not null                         -- 가장 낮았던 잔액. 초과 지출 측정용
 );
 create table if not exists entry (                    -- 복식부기 분개. 한 pid 안에서 합이 0이어야 한다
@@ -23,10 +22,13 @@ create table if not exists claim (                    -- 다른 은행이 "내�
   pid text, bank text, state text not null, seq bigserial, primary key (pid, bank)
 );
 create table if not exists reclaim (                  -- 떼어 준 한도를 돌려받는 요청
-  rid text primary key, customer text not null, want bigint not null, got bigint
+  rid text, bank text, customer text not null, want bigint not null, got bigint, primary key (rid, bank)
+);
+create table if not exists share (                    -- 대행 은행마다 어디까지 알렸는지
+  customer text, bank text, key_sent boolean not null default false, snap_sent bigint not null default 0, primary key (customer, bank)
 );
 create table if not exists grant_out (                -- 떼어 준 한도를 알리는 요청
-  id bigserial primary key, customer text not null, amount bigint not null, acked boolean not null default false
+  id bigserial primary key, bank text not null, customer text not null, amount bigint not null, acked boolean not null default false
 );
 create table if not exists dispute (                  -- 고객 서명이 맞지 않아 반영을 거부한 대행 결과
   id bigserial primary key, pid text not null, bank text not null, customer text, amount bigint
@@ -44,6 +46,9 @@ create table if not exists standin (
   quota bigint not null default 0, credit bigint not null default 0, credit_open boolean not null default false,
   sig text,                                           -- 고객 서명. 원 은행에 증거로 넘긴다
   state text not null                                 -- NEW, APPROVED, DECLINED, CANCELLED
+);
+create table if not exists borrow (                   -- 한도가 모자라 다른 대행 은행에서 빌리는 요청
+  pid text primary key, lender text not null, home text not null, customer text not null, amount bigint not null, sig text, want bigint not null, got bigint
 );
 create table if not exists advice (                   -- 원 은행에 알려야 할 대행 결과(아웃박스)
   seq bigserial primary key, home text not null, pid text not null, kind text not null, acked boolean not null default false

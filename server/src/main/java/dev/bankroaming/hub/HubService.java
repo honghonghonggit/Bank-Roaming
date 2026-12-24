@@ -1,5 +1,6 @@
 package dev.bankroaming.hub;
 
+import dev.bankroaming.bank.BankService;
 import dev.bankroaming.core.Db;
 import dev.bankroaming.core.Msg.*;
 import dev.bankroaming.hub.HubMsg.*;
@@ -51,8 +52,10 @@ public class HubService {
     public List<String> banks() { return banks; }
     public boolean roaming() { return roaming; }
 
-    /** 은행마다 대행 은행이 정해져 있다(목록의 다음 은행). */
-    public List<String> standinsOf(String bank) { return List.of(banks.get((banks.indexOf(bank) + 1) % banks.size())); }
+    private volatile int standinCount = 2;
+    public void useStandins(int n) { standinCount = n; }
+    /** 은행마다 대신할 은행이 순서대로 정해져 있다. 은행들도 같은 규칙으로 한도를 나눠 준다. */
+    public List<String> standinsOf(String bank) { return BankService.standinsOf(banks, bank, standinCount); }
 
     public BankState state(String bank) {
         return states.get(bank);
@@ -85,9 +88,11 @@ public class HubService {
             if (!same(r.order, q.order())) return new Promise(false, false, true, 0, r.promised, 0, null, null);
             if (r.decided) return new Promise(false, false, false, r.promised, r.promised, r.accBallot, null, r.value);
             if (q.ballot() <= r.promised) return new Promise(false, false, false, r.promised, r.promised, 0, null, null);
-            if (!q.force() && r.promised > 0 && clock.getAsLong() - r.touched < LEASE_MS)
+            // 같은 서버가 다시 맡는 것은 막지 않는다. 한 서버는 같은 결제를 한 번에 하나만 처리하므로 자기끼리 겹치지 않는다.
+            if (!q.force() && r.promised > 0 && r.promised % 16 != q.ballot() % 16 && clock.getAsLong() - r.touched < LEASE_MS)
                 return new Promise(false, true, false, r.promised, r.promised, 0, null, null);
-            db.sql.sql("update payment set promised=?, touched_ms=? where pid=?").params(q.ballot(), clock.getAsLong(), q.order().pid()).update();
+            // 결과를 적다가 밀려나 다시 하는 것(force)은 "처리 중"으로 치지 않는다. 치면 느린 서버 하나가 결제를 계속 붙잡는다.
+            db.sql.sql("update payment set promised=?, touched_ms=? where pid=?").params(q.ballot(), q.force() ? r.touched : clock.getAsLong(), q.order().pid()).update();
             return new Promise(true, false, false, r.promised, q.ballot(), r.accBallot, r.value, null);
         });
     }

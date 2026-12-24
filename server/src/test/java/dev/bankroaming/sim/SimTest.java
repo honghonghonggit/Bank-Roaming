@@ -2,6 +2,7 @@ package dev.bankroaming.sim;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import dev.bankroaming.bank.BankService.Tried;
 import dev.bankroaming.core.Msg.*;
 import dev.bankroaming.core.Policy;
 import dev.bankroaming.core.Policy.Safety;
@@ -47,22 +48,71 @@ class SimTest {
     }
 
     @Test void 묶인_한도는_대행_은행이_줄인_뒤에만_쓸_수_있다() {
+        world.standins = 1;
         var a = fresh(Policy.of("RESERVED", 50, 0));
+        world.standins = 2;
         var b = world.bank.get("B");
         shareKeys();
         a.refill();
-        b.receiveGrants(a.openGrants());
-        b.receiveGrants(a.openGrants());     // 같은 알림이 두 번 와도 한 번만 더한다
+        b.receiveGrants(a.openGrants("B"));
+        b.receiveGrants(a.openGrants("B"));     // 같은 알림이 두 번 와도 한 번만 더한다
         var o = Trial.signed("p", "A", "A000", 8000);
         assertEquals("NEED_RECLAIM", a.debit(o, false).status());
-        var q = a.reclaimOf(o, false);
+        var j = a.reclaimsOf(o, false).getFirst();
+        var q = j.q();
         long got = b.reclaim(q);
         assertEquals(got, b.reclaim(q));
-        a.applyReclaim(q, got);
-        a.applyReclaim(q, got);
+        a.applyReclaim(j, got);
+        a.applyReclaim(j, got);
         assertEquals("APPROVED", a.debit(o, true).status());
-        assertEquals("DECLINED", b.authorizeStandin(Trial.signed("p2", "A", "A000", 2001), true).status());
-        assertEquals("APPROVED", b.authorizeStandin(Trial.signed("p3", "A", "A000", 2000), true).status());
+        assertEquals("DECLINED", b.authorizeStandin(Trial.signed("p2", "A", "A000", 2001), Tried.ALL).status());
+        assertEquals("APPROVED", b.authorizeStandin(Trial.signed("p3", "A", "A000", 2000), Tried.ALL).status());
+    }
+
+    @Test void 한도가_모자라면_다른_대행_은행에서_빌리고_합은_늘지_않는다() {
+        var a = fresh(Policy.of("RESERVED", 50, 0));
+        var b = world.bank.get("B"); var c = world.bank.get("C");
+        a.refill();
+        for (var x : List.of(b, c)) { x.receiveKeys(a.openKeys(x.id)); x.receiveGrants(a.openGrants(x.id)); }
+        var o = Trial.signed("p", "A", "A000", 4000);       // 두 은행이 2500원씩 받았다
+        assertEquals("NEED_BORROW", b.authorizeStandin(o, Tried.NOTHING).status());
+        var j = b.borrowOf(o).getFirst();
+        assertEquals(0, c.lend("B", new Lend(new Order("p", "A", "A000", 9000, o.sig()), 2500)), "서명과 다른 금액으로는 못 빌린다");
+        assertEquals(1500, c.lend("B", j.ask()));
+        assertEquals(1500, c.lend("B", j.ask()), "다시 물어도 한 번만 줄인다");
+        b.applyBorrow(j, 1500);
+        b.applyBorrow(j, 1500);
+        assertEquals("APPROVED", b.authorizeStandin(o, Tried.ALL).status());
+        assertEquals("DECLINED", c.authorizeStandin(Trial.signed("p2", "A", "A000", 1001), Tried.ALL).status());
+        assertEquals("APPROVED", c.authorizeStandin(Trial.signed("p3", "A", "A000", 1000), Tried.ALL).status());
+    }
+
+    @Test void 취소한_대행의_한도는_원_은행이_다시_묶은_뒤에_되살아난다() {
+        var a = fresh(Policy.of("RESERVED", 50, 0));
+        var b = world.bank.get("B");
+        a.refill();
+        b.receiveKeys(a.openKeys("B")); b.receiveGrants(a.openGrants("B"));
+        assertEquals("APPROVED", b.authorizeStandin(Trial.signed("p", "A", "A000", 2500), Tried.ALL).status());
+        a.applyAdvices(b.openAdvices("A"));
+        b.cancelStandin("p", "A");
+        assertEquals(0, b.db().num("select remaining from right_in"));
+        var sent = b.openAdvices("A");
+        b.ackAdvices("A", a.applyAdvices(sent));
+        assertEquals(2500, b.db().num("select remaining from right_in"));
+        assertEquals(5000, a.db().num("select held from account"));
+    }
+
+    @Test void 두_은행이_모두_대신_냈어도_고객_돈은_한_번만_빠진다() {
+        for (boolean bFirst : new boolean[]{true, false}) {
+            var a = fresh(Policy.of("NONE", 0, 0));
+            var o = Trial.signed("p", "A", "A000", 3000);
+            var b = new AdviceBatch("B", List.of(new Advice(1, "p", "APPROVE", "A000", 3000, 0, o.sig()), new Advice(2, "p", "CANCEL", "A000", 3000, 0, o.sig())));
+            var c = new AdviceBatch("C", List.of(new Advice(1, "p", "APPROVE", "A000", 3000, 0, o.sig())));
+            for (var x : bFirst ? List.of(b, c) : List.of(c, b)) a.applyAdvices(x);
+            assertEquals(7000, a.db().num("select balance from account where id='A000'"));
+            assertEquals(3000, a.db().num("select sum(amount) from entry where account='DUE_TO:C'"));
+            assertEquals(0, a.db().num("select coalesce(sum(amount),0) from entry where account='DUE_TO:B'"));
+        }
     }
 
     @Test void 한도를_넘으면_원_은행에_묻고_답이_없으면_거절한다() {
@@ -70,19 +120,19 @@ class SimTest {
         var b = world.bank.get("B");
         shareKeys();
         var o = Trial.signed("p", "A", "A000", 1000);
-        assertEquals("NEED_HOME", b.authorizeStandin(o, false).status());
-        assertEquals("STANDIN_LIMIT", b.authorizeStandin(o, true).reason());
+        assertEquals("NEED_HOME", b.authorizeStandin(o, Tried.NOTHING).status());
+        assertEquals("STANDIN_LIMIT", b.authorizeStandin(o, Tried.ALL).reason());
     }
 
     @Test void 고객이_서명하지_않은_결제는_두_은행_모두_거절한다() {
         var a = fresh(Policy.of("SNAPSHOT", 0, 0));
         var b = world.bank.get("B");
         shareKeys();
-        b.receiveSnapshots(a.openSnapshots());
+        b.receiveSnapshots(a.openSnapshots("B"));
         var real = Trial.signed("p", "A", "A000", 1000);
         var raised = new Order("p", "A", "A000", 9000, real.sig());
         assertEquals("BAD_SIGNATURE", a.debit(raised, true).reason());
-        assertEquals("BAD_SIGNATURE", b.authorizeStandin(raised, true).reason());
+        assertEquals("BAD_SIGNATURE", b.authorizeStandin(raised, Tried.ALL).reason());
         assertEquals("APPROVED", a.debit(real, true).status());
         assertEquals("PID_REUSED", a.debit(Trial.signed("p", "A", "A000", 2000), true).reason());
     }
@@ -129,7 +179,18 @@ class SimTest {
         assertFalse(h2.accept(new Accept(o, 16, new Value("DECLINED", null, "X", ""))).ok());
     }
 
-    private static void shareKeys() { world.bank.get("B").receiveKeys(world.bank.get("A").openKeys()); }
+    @Test void 맡기에_실패한_서버는_자기_표시에_막히지_않고_다시_맡는다() {
+        fresh(Policy.of("NONE", 0, 0));
+        var o = Trial.signed("p", "A", "A000", 3000);
+        var h1 = world.hub.get("H1");
+        assertTrue(h1.prepare(new Prepare(o, 16, false)).ok());
+        assertTrue(h1.prepare(new Prepare(o, 33, false)).busy());       // 다른 서버는 잠시 기다린다
+        var again = h1.prepare(new Prepare(o, 32, false));
+        assertTrue(again.ok());
+        assertEquals(16, again.prior());                                 // 앞선 시도가 있었다는 사실은 숨기지 않는다
+    }
+
+    private static void shareKeys() { world.bank.get("B").receiveKeys(world.bank.get("A").openKeys("B")); }
 
     private static dev.bankroaming.bank.BankService fresh(Policy p) {
         var none = Map.<String, Long>of();

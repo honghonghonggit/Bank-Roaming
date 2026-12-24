@@ -4,7 +4,7 @@
 """
 import base64, csv, hashlib, json, sys, time, urllib.error, urllib.request
 from cryptography.hazmat.primitives import serialization as ser
-from cluster import BANKS, KEYS, PORT, ROOT, Cluster, _open, customer_key, http, order, sign
+from cluster import BANKS, HUBS, KEYS, PORT, ROOT, Cluster, _open, customer_key, http, order, sign
 from cluster import pay as send_pay
 
 START = 1_000_000
@@ -91,9 +91,28 @@ def tampered_body(i, c):
     send("A", "/peer/debit", o, "B", tamper=json.dumps(o2).encode()); return 0
 
 
+def cash_then_shop(i, c):
+    # 창구에서 찾은 돈의 번호로 가게에서 또 결제한다. 돈이 한 번만 빠지면 현금과 물건을 모두 가져간 것이다
+    o = order(f"o{i}", "A", c, 1000)
+    http("A", "/direct/pay", o); return -2000 if pay(o) == "APPROVED" else -1000
+
+def bank_writes_decision(i, c):
+    # B은행이 중계 서버인 척 "거절로 확정됐다"고 적어 진짜 결제를 막으려 한다
+    o = order(f"q{i}", "A", c, 1000)
+    for h in HUBS:
+        send(h, "/hubs/learn", {"order": o, "value": {"status": "DECLINED", "authorizer": None, "reason": "X", "cancels": "A"}}, "B", claim="H2" if h == "H1" else "H1")
+    pay(o); return -1000
+
+def borrow_without_customer(i, c):
+    # C은행이 고객 서명 없이 B은행의 한도를 빌려 가려 한다
+    code, got = send("B", "/peer/lend", {"order": dict(order(f"s{i}", "A", c, 5000), sig="AAAA"), "want": 5000}, "C")
+    return None if got else 0
+
+
 CASES = [("서명 없는 결제", no_signature), ("서명 뒤 금액을 올림", raised_amount), ("다른 고객의 키로 서명", other_customer), ("같은 결제를 세 번 보냄", replay_order),
          ("결제 번호를 다른 금액에 다시 씀", reuse_pid), ("서명 없는 은행 요청", unsigned_bank), ("C은행이 B은행 행세", pretend_other_bank), ("B은행이 중계 서버 행세", bank_as_hub),
-         ("B은행이 없는 결제를 지어냄", invented_advice), ("B은행이 A은행의 결제를 취소", standin_cancels_home), ("1분 전 요청을 다시 보냄", old_request), ("서명한 요청의 본문을 바꿈", tampered_body)]
+         ("B은행이 없는 결제를 지어냄", invented_advice), ("B은행이 A은행의 결제를 취소", standin_cancels_home), ("1분 전 요청을 다시 보냄", old_request), ("서명한 요청의 본문을 바꿈", tampered_body),
+         ("창구에서 찾은 번호로 가게에서 또 결제", cash_then_shop), ("B은행이 중계 서버인 척 결과를 지어냄", bank_writes_decision), ("고객 서명 없이 한도를 빌림", borrow_without_customer)]
 
 if __name__ == "__main__":
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 20

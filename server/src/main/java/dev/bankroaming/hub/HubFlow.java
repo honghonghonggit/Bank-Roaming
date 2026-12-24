@@ -78,7 +78,7 @@ public final class HubFlow {
         if (!active.add(o.pid())) { cb.accept(new Answer("BUSY", null, null)); return; }
         var a = new Attempt(o, cb, cleanup);
         out.later(GIVE_UP, () -> a.answer(new Answer("RETRY", null, null)));
-        a.prepare(cleanup);
+        a.prepare(false);
     }
 
     private enum Next { HOME, STANDIN, WAIT }
@@ -93,6 +93,7 @@ public final class HubFlow {
         boolean ended, takeover;
         long ballot, seen, waited;
         Next next;
+        int tries;
         int round;                                          // 지난 단계에 대한 늦은 답을 버리기 위한 번호
         Value mine;
 
@@ -140,9 +141,15 @@ public final class HubFlow {
 
         /** 다른 서버와 순번이 부딪쳤거나 과반이 답하지 않았다. 같은 순간에 또 부딪치지 않게 조금 다르게 쉰다. */
         private void again(boolean force) {
-            // 아직 아무 은행도 부르지 않았다면 바로 다른 중계 서버로 보내게 하는 편이 빠르다.
-            if (!cleanup && !takeover && mine == null && unsure.isEmpty()) { answer(new Answer("RETRY", null, null)); return; }
-            out.later(50 + out.random(200), () -> prepare(force));
+            // 메시지 하나가 사라진 것일 수 있어 두 번 더 해 보고, 그래도 안 되면 다른 중계 서버로 보내게 한다. 아직 아무 은행도 부르지 않았다.
+            if (!cleanup && !takeover && mine == null && unsure.isEmpty() && tries >= 2) { answer(new Answer("RETRY", null, null)); return; }
+            backOff(force);
+        }
+
+        /** 갈수록 길게 쉰다. 느려진 서버가 계속 더 큰 순번으로 끼어들면 멀쩡한 서버도 끝내지 못한다. */
+        private void backOff(boolean force) {
+            long ms = 50L << Math.min(tries++, 6);
+            out.later(ms + out.random((int) ms * 2), () -> prepare(force));
         }
 
         private void prepared(List<Promise> got) {
@@ -170,7 +177,7 @@ public final class HubFlow {
             });
             switch (next) {
                 case HOME -> home();
-                case STANDIN -> standin(0);
+                case STANDIN -> standins();
                 case WAIT -> {
                     if ((waited += 50) > WAIT_LIMIT) propose(new Value("DECLINED", null, "CUTOVER_WAIT", ""));
                     else out.later(50, () -> locked(lock, () -> { if (!ended) route(); }));
@@ -189,20 +196,31 @@ public final class HubFlow {
                     next = hub.roaming() && hub.state(o.home()) != BankState.CUTOVER ? Next.STANDIN : Next.WAIT;
                     if (next == Next.STANDIN) inFlight.merge(o.home(), 1, Integer::sum);
                 });
-                if (next == Next.STANDIN) standin(0); else propose(new Value("DECLINED", null, "HOME_TIMEOUT", ""));
+                if (next == Next.STANDIN) standins(); else propose(new Value("DECLINED", null, "HOME_TIMEOUT", ""));
             }));
         }
 
-        private void standin(int i) {
-            String st = hub.standinsOf(o.home()).get(i);
+        /** 대신할 은행을 차례로 부른다. 멈춘 것으로 아는 은행은 건너뛰되, 모두 멈춘 것으로 보이면 그래도 물어본다. */
+        private void standins() {
+            var all = hub.standinsOf(o.home());
+            var up = all.stream().filter(b -> hub.state(b) == BankState.UP).toList();
+            standin(new ArrayDeque<>(up.isEmpty() ? all : up));
+        }
+
+        private void standin(Deque<String> left) {
+            String st = left.poll();
             unsure.add(st);
             // 대행 은행이 원 은행에 물어봤을 수 있으므로 원 은행도 돈을 뺐을 수 있다.
             unsure.add(o.home());
             int r = ++round;
             out.standin(st, o, x -> locked(lock, () -> {
-                locked(flightLock, () -> inFlight.merge(o.home(), -1, Integer::sum));
+                // 답이 없으면 다음 은행으로 간다. 앞 은행도 승인했을 수 있지만 확정할 때 취소가 가고,
+                // 원 은행은 두 은행의 결과를 모두 받아도 취소되지 않은 한 곳에만 돈을 준다.
+                boolean next = !ended && r == round && x == null && !left.isEmpty();
+                if (!next) locked(flightLock, () -> inFlight.merge(o.home(), -1, Integer::sum));
                 if (ended || r != round) return;
-                if (x == null) propose(new Value("DECLINED", null, "STANDIN_TIMEOUT", ""));
+                if (next) standin(left);
+                else if (x == null) propose(new Value("DECLINED", null, "STANDIN_TIMEOUT", ""));
                 else if (x.status().equals("APPROVED")) propose(new Value("APPROVED", st, null, ""));
                 else if (x.status().equals("VIA_HOME")) { unsure.remove(st); propose(new Value("APPROVED", o.home(), null, "")); }
                 else { unsure.remove(st); propose(new Value("DECLINED", null, x.reason(), "")); }
@@ -231,7 +249,7 @@ public final class HubFlow {
             } else if (yes[0] + left[0] < majority) {
                 // 과반이 답하지 않았다고 거절로 답하면 안 된다. 이미 확정됐는데 답만 못 받았을 수 있다.
                 round++;
-                out.later(50 + out.random(200), () -> prepare(true));
+                backOff(true);
             }
         }
 

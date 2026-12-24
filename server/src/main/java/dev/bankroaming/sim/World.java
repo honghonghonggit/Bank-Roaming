@@ -1,6 +1,10 @@
 package dev.bankroaming.sim;
 
+import static dev.bankroaming.bank.BankServer.PEER_TIMEOUT;
+import static dev.bankroaming.bank.BankServer.VIA_TIMEOUT;
+
 import dev.bankroaming.bank.BankService;
+import dev.bankroaming.bank.BankService.*;
 import dev.bankroaming.core.Db;
 import dev.bankroaming.core.Msg.*;
 import dev.bankroaming.core.Policy;
@@ -21,7 +25,6 @@ import java.util.function.Supplier;
 final class World {
     static final List<String> HUBS = List.of("H1", "H2", "H3");
     static final List<String> BANKS = List.of("A", "B", "C");
-    static final long PEER_TIMEOUT = 300, VIA_TIMEOUT = 500;
 
     private record Event(long at, long order, Runnable run) {}
 
@@ -42,6 +45,8 @@ final class World {
     private final Map<String, HubFlow> flow = new HashMap<>();
     /** 이번 실험에서 쓰는 중계 서버. 한 대일 때와 여러 대일 때를 비교한다. */
     List<String> hubs = HUBS;
+    /** 은행마다 대신할 은행 수. */
+    int standins = 2;
     private Policy.Safety safety = Policy.Safety.ON;
     /** 끊긴 연결. 겹치는 장애가 있을 수 있어 횟수로 센다. */
     final Map<String, Integer> cut = new HashMap<>();
@@ -52,7 +57,7 @@ final class World {
     StringBuilder trace;
 
     World(Map<String, Db> dbs) {
-        for (var b : BANKS) bank.put(b, new BankService(b, dbs.get(b), Policy.of("NONE", 0, 0)));
+        for (var b : BANKS) bank.put(b, new BankService(b, BANKS, dbs.get(b), Policy.of("NONE", 0, 0)));
         for (var h : HUBS) hub.put(h, new HubService(dbs.get(h), BANKS, () -> now, 10_000));
     }
 
@@ -60,7 +65,8 @@ final class World {
         safety = policy.safety();
         queue.clear(); order = 0; now = 0; cut.clear(); nodes.clear();
         for (var h : hubs) nodes.put(h, new Node(h));
-        for (var b : BANKS) { nodes.put(b, new Node(b)); bank.get(b).reset(customers.get(b), Trial.publicKeys(customers.get(b).keySet()), policy); }
+        for (var b : BANKS) { nodes.put(b, new Node(b)); bank.get(b).useStandins(standins); bank.get(b).reset(customers.get(b), Trial.publicKeys(customers.get(b).keySet()), policy); }
+        for (var h : HUBS) hub.get(h).useStandins(standins);
         for (var h : HUBS) hub.get(h).reset(policy.kind() != Policy.Kind.NONE, policy.needsGate() && policy.safety().catchUpGate());
         net = new Random(seed * 31 + 7);
         this.loss = loss; this.dup = dup;
@@ -131,45 +137,60 @@ final class World {
     // ── 은행 동작 (BankServer와 같은 순서) ──
     private void startBankLoops(String b) {
         var s = bank.get(b);
-        String peer = standinsOf(b).getFirst();
         every(b, 200, () -> { for (var h : BANKS) if (!h.equals(b)) {
             var batch = s.openAdvices(h);
             if (!batch.items().isEmpty()) this.<List<AdviceAck>>ask(b, h, 1000, () -> bank.get(h).applyAdvices(batch), a -> { if (a != null) s.ackAdvices(h, a); });
         } });
-        every(b, 1000, () -> {
-            s.refill();
-            var g = s.openGrants();
-            if (!g.items().isEmpty()) this.<Boolean>ask(b, peer, 1000, () -> { bank.get(peer).receiveGrants(g); return true; },
+        every(b, 1000, s::refill);
+        for (var peer : standinsOf(b)) every(b, 1000, () -> {
+            var to = bank.get(peer);
+            var g = s.openGrants(peer);
+            if (!g.items().isEmpty()) this.<Boolean>ask(b, peer, 1000, () -> { to.receiveGrants(g); return true; },
                     ok -> { if (ok != null) s.ackGrants(g.items().stream().map(Grant::id).toList()); });
-            var ks = s.openKeys();
-            if (!ks.items().isEmpty()) this.<Boolean>ask(b, peer, 1000, () -> { bank.get(peer).receiveKeys(ks); return true; },
-                    ok -> { if (ok != null) s.ackKeys(ks.items()); });
-            var sn = s.openSnapshots();
-            if (!sn.items().isEmpty()) this.<Boolean>ask(b, peer, 1000, () -> { bank.get(peer).receiveSnapshots(sn); return true; },
-                    ok -> { if (ok != null) s.ackSnapshots(sn.items()); });
-            for (var q : s.openReclaims()) this.<Long>ask(b, peer, PEER_TIMEOUT, () -> bank.get(peer).reclaim(q), got -> { if (got != null) s.applyReclaim(q, got); });
+            var ks = s.openKeys(peer);
+            if (!ks.items().isEmpty()) this.<Boolean>ask(b, peer, 1000, () -> { to.receiveKeys(ks); return true; },
+                    ok -> { if (ok != null) s.ackKeys(peer, ks.items()); });
+            var sn = s.openSnapshots(peer);
+            if (!sn.items().isEmpty()) this.<Boolean>ask(b, peer, 1000, () -> { to.receiveSnapshots(sn); return true; },
+                    ok -> { if (ok != null) s.ackSnapshots(peer, sn.items()); });
         });
+        every(b, 1000, () -> { for (var j : s.openReclaims()) reclaim(b, j, () -> { }); });
+        every(b, 1000, () -> { for (var j : s.openBorrows()) borrow(b, j, () -> { }); });
+    }
+
+    private void reclaim(String b, ReclaimJob j, Runnable then) {
+        this.<Long>ask(b, j.bank(), PEER_TIMEOUT, () -> bank.get(j.bank()).reclaim(j.q()), got -> { if (got != null) bank.get(b).applyReclaim(j, got); then.run(); });
+    }
+
+    private void borrow(String b, BorrowJob j, Runnable then) {
+        this.<Long>ask(b, j.lender(), PEER_TIMEOUT, () -> bank.get(j.lender()).lend(b, j.ask()), got -> { if (got != null) bank.get(b).applyBorrow(j, got); then.run(); });
     }
 
     void debitAt(String b, Order o, boolean direct, Consumer<Reply> reply) {
         var s = bank.get(b);
         var first = direct ? s.direct(o, false) : s.debit(o, false);
         if (!first.status().equals("NEED_RECLAIM")) { reply.accept(first); return; }
-        var q = s.reclaimOf(o, direct);
-        String peer = standinsOf(b).getFirst();
-        this.<Long>ask(b, peer, PEER_TIMEOUT, () -> bank.get(peer).reclaim(q), got -> {
-            if (got != null) s.applyReclaim(q, got);
-            reply.accept(direct ? s.direct(o, true) : s.debit(o, true));
-        });
+        var jobs = s.reclaimsOf(o, direct);
+        int[] left = {jobs.size()};
+        Runnable last = () -> reply.accept(direct ? s.direct(o, true) : s.debit(o, true));
+        if (jobs.isEmpty()) last.run();
+        for (var j : jobs) reclaim(b, j, () -> { if (--left[0] == 0) last.run(); });
     }
 
     void standinAt(String st, Order o, Consumer<Reply> reply) {
-        var s = bank.get(st);
-        var first = s.authorizeStandin(o, false);
-        if (!first.status().equals("NEED_HOME")) { reply.accept(first); return; }
-        this.<Reply>call(st, o.home(), VIA_TIMEOUT, rep -> debitAt(o.home(), o, false, rep), r ->
-            reply.accept(r == null || r.status().equals("STANDIN") ? s.authorizeStandin(o, true)
-                    : r.status().equals("APPROVED") ? new Reply("VIA_HOME", null) : r));
+        var r = bank.get(st).authorizeStandin(o, Tried.NOTHING);
+        if (!r.status().equals("NEED_HOME")) { borrowIfNeeded(st, o, r, reply); return; }
+        this.<Reply>call(st, o.home(), VIA_TIMEOUT, rep -> debitAt(o.home(), o, false, rep), h -> {
+            if (h != null && !h.status().equals("STANDIN")) reply.accept(h.status().equals("APPROVED") ? new Reply("VIA_HOME", null) : h);
+            else borrowIfNeeded(st, o, bank.get(st).authorizeStandin(o, Tried.HOME), reply);
+        });
+    }
+
+    private void borrowIfNeeded(String st, Order o, Reply r, Consumer<Reply> reply) {
+        if (!r.status().equals("NEED_BORROW")) { reply.accept(r); return; }
+        Runnable last = () -> reply.accept(bank.get(st).authorizeStandin(o, Tried.ALL));
+        var jobs = bank.get(st).borrowOf(o);
+        if (jobs.isEmpty()) last.run(); else borrow(st, jobs.getFirst(), last);
     }
 
     // ── 중계 서버 ──
@@ -177,15 +198,21 @@ final class World {
     private final class Wire implements HubFlow.Out {
         final String me;
         Wire(String me) { this.me = me; }
+        /** replay에서 결제 하나가 지나간 길을 볼 수 있게 남긴다. */
+        private <T> Consumer<T> note(String what, String to, Order o, Consumer<T> cb) {
+            if (trace == null) return cb;
+            log(o.pid() + " " + me + "→" + to + " " + what);
+            return x -> { log(o.pid() + " " + me + "←" + to + " " + what + ": " + x); cb.accept(x); };
+        }
         @Override public void ping(String b, Consumer<Boolean> cb) { ask(me, b, HubServer.BEAT_TIMEOUT, () -> true, cb); }
         @Override public void pending(String st, String home, Consumer<Long> cb) { ask(me, st, HubServer.BEAT_TIMEOUT, () -> bank.get(st).pendingAdvices(home), cb); }
-        @Override public void debit(String b, Order o, Consumer<Reply> cb) { call(me, b, HubServer.HOME_TIMEOUT, rep -> debitAt(b, o, false, rep), cb); }
-        @Override public void standin(String b, Order o, Consumer<Reply> cb) { call(me, b, HubServer.STANDIN_TIMEOUT, rep -> standinAt(b, o, rep), cb); }
+        @Override public void debit(String b, Order o, Consumer<Reply> cb) { call(me, b, HubServer.HOME_TIMEOUT, rep -> debitAt(b, o, false, rep), note("출금", b, o, cb)); }
+        @Override public void standin(String b, Order o, Consumer<Reply> cb) { call(me, b, HubServer.STANDIN_TIMEOUT, rep -> standinAt(b, o, rep), note("대행", b, o, cb)); }
         @Override public void cancel(String b, Cancel c, Consumer<Boolean> cb) {
             ask(me, b, 1000, () -> { if (b.equals(c.home())) bank.get(b).cancelDebit(c.pid()); else bank.get(b).cancelStandin(c.pid(), c.home()); return true; }, cb);
         }
-        @Override public void prepare(String h, Prepare q, Consumer<Promise> cb) { ask(me, h, HubServer.HUB_TIMEOUT, () -> hub.get(h).prepare(q), cb); }
-        @Override public void accept(String h, Accept q, Consumer<Accepted> cb) { ask(me, h, HubServer.HUB_TIMEOUT, () -> hub.get(h).accept(q), cb); }
+        @Override public void prepare(String h, Prepare q, Consumer<Promise> cb) { ask(me, h, HubServer.HUB_TIMEOUT, () -> hub.get(h).prepare(q), note("맡기 " + q.ballot(), h, q.order(), cb)); }
+        @Override public void accept(String h, Accept q, Consumer<Accepted> cb) { ask(me, h, HubServer.HUB_TIMEOUT, () -> hub.get(h).accept(q), note("적기 " + q.ballot(), h, q.order(), cb)); }
         @Override public void learn(String h, Decided d) { ask(me, h, 1000, () -> { hub.get(h).decide(d, false); return true; }, x -> { }); }
         @Override public void cancelDone(String h, CancelDone c) { ask(me, h, 1000, () -> { hub.get(h).cancelDone(c); return true; }, x -> { }); }
         @Override public void gate(String h, String b, Consumer<Long> cb) { ask(me, h, HubServer.BEAT_TIMEOUT, () -> flow.get(h).gateView(b), cb); }

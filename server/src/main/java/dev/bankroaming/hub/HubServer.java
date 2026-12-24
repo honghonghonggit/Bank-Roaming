@@ -21,16 +21,17 @@ import tools.jackson.databind.json.JsonMapper;
 @RestController
 @ConditionalOnProperty(name = "role", havingValue = "hub")
 public class HubServer {
-    public static final long HOME_TIMEOUT = 800, STANDIN_TIMEOUT = 800, HUB_TIMEOUT = 400, BEAT_TIMEOUT = 450;
+    public static final long HOME_TIMEOUT = 800, STANDIN_TIMEOUT = 1000, HUB_TIMEOUT = 400, BEAT_TIMEOUT = 450;
     private final HubService hub;
     private final HubFlow flow;
     private final Net net;
     private final boolean dev;
 
     HubServer(DataSource ds, JsonMapper json, @Value("${roaming.hub-id}") String id, @Value("${roaming.banks}") String banks, @Value("${roaming.hubs}") String hubs,
-              @Value("${roaming.key-dir}") String keyDir, @Value("${roaming.dev}") boolean dev) {
+              @Value("${roaming.standins}") int standins, @Value("${roaming.key-dir}") String keyDir, @Value("${roaming.dev}") boolean dev) {
         net = new Net(id, banks, hubs, keyDir, json);
         hub = new HubService(new Db(ds, "hub.sql"), net.banks(), System::currentTimeMillis, 10_000);
+        hub.useStandins(standins);
         flow = new HubFlow(id, net.hubs(), hub, new Wire());
         this.dev = dev;
     }

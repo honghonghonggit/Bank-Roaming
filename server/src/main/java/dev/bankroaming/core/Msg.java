@@ -15,7 +15,7 @@ public final class Msg {
     }
 
     /** status: APPROVED, DECLINED, NEED_RECLAIM(한도를 돌려받아야 가능), STANDIN(이미 대행 은행이 처리함),
-     *  NEED_HOME(대행 은행이 원 은행에 직접 물어봐야 함), VIA_HOME(대행 은행이 원 은행의 승인을 받아 전달함) */
+     *  NEED_HOME(대행 은행이 원 은행에 직접 물어봐야 함), NEED_BORROW(다른 대행 은행에서 한도를 빌려야 함), VIA_HOME(대행 은행이 원 은행의 승인을 받아 전달함) */
     public record Reply(String status, String reason) {
         public static Reply ok() { return new Reply("APPROVED", null); }
         public static Reply no(String why) { return new Reply("DECLINED", why); }
@@ -38,4 +38,6 @@ public final class Msg {
     public record KeyBatch(String home, List<CustomerKey> items) {}
 
     public record Reclaim(String home, String rid, String customer, long want) {}
+    /** 대행 은행끼리 한도를 빌리는 요청. 고객이 실제로 서명한 결제에 필요한 만큼만 빌릴 수 있다. */
+    public record Lend(Order order, long want) {}
 }

@@ -17,7 +17,7 @@ import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 public final class SimMain {
     private static String only = "";
 
-    private record Job(String label, long seed, Policy policy, int hubs) {}
+    private record Job(String label, long seed, Policy policy, int hubs, int standins) {}
 
     public static void main(String[] args) throws Exception {
         var opt = new HashMap<String, String>();
@@ -30,8 +30,9 @@ public final class SimMain {
         if (opt.containsKey("only")) only = opt.get("only");
 
         if (mode.equals("replay")) {
-            var w = world(0);
+            var w = world(90 + Integer.parseInt(opt.getOrDefault("slot", "0")));     // 돌고 있는 실험의 스키마를 건드리지 않는다
             w.hubs = World.HUBS.subList(0, hubsOf("", opt));
+            w.standins = standinsOf("", opt);
             w.trace = new StringBuilder();
             var t = new Trial(from, opt.getOrDefault("kind", "random"));
             t.faults.forEach(f -> System.out.println(f));
@@ -42,7 +43,7 @@ public final class SimMain {
         }
 
         var jobs = new ArrayList<Job>();
-        for (long s = from; s <= to; s++) for (var e : plan(mode).entrySet()) if (e.getKey().startsWith(only)) jobs.add(new Job(e.getKey(), s, e.getValue(), hubsOf(e.getKey(), opt)));
+        for (long s = from; s <= to; s++) for (var e : plan(mode).entrySet()) if (e.getKey().startsWith(only)) jobs.add(new Job(e.getKey(), s, e.getValue(), hubsOf(e.getKey(), opt), standinsOf(e.getKey(), opt)));
         var next = new AtomicInteger();
         var results = new Trial.Result[jobs.size()];
         long start = System.currentTimeMillis();
@@ -54,7 +55,7 @@ public final class SimMain {
                     var w = world(id);
                     for (int j; (j = next.getAndIncrement()) < jobs.size(); ) {
                         var job = jobs.get(j);
-                        w.hubs = World.HUBS.subList(0, job.hubs);
+                        w.hubs = World.HUBS.subList(0, job.hubs); w.standins = job.standins;
                         try { results[j] = new Trial(job.seed, kindOf(mode)).run(w, job.policy); }
                         catch (RuntimeException e) { throw new IllegalStateException(job.toString(), e); }
                         if ((j + 1) % 500 == 0) System.out.printf("%d/%d (%ds)%n", j + 1, jobs.size(), (System.currentTimeMillis() - start) / 1000);
@@ -93,7 +94,13 @@ public final class SimMain {
         return label.startsWith("중계 ") ? label.charAt(3) - '0' : Integer.parseInt(opt.getOrDefault("hubs", "3"));
     }
 
-    private static String kindOf(String mode) { return List.of("attack", "gap", "reorder", "relink", "hub").contains(mode) ? mode : "random"; }
+    /** 이름표 끝의 "/대행 1곳"이 대신할 은행 수를 정한다. */
+    private static int standinsOf(String label, Map<String, String> opt) {
+        int i = label.indexOf("/대행 ");
+        return i >= 0 ? label.charAt(i + 4) - '0' : Integer.parseInt(opt.getOrDefault("standins", "2"));
+    }
+
+    private static String kindOf(String mode) { return List.of("attack", "gap", "reorder", "relink", "hub", "double").contains(mode) ? mode : "random"; }
 
     private static Policy policy(String kind, Map<String, String> o) {
         var s = o.getOrDefault("off", "");
@@ -142,6 +149,9 @@ public final class SimMain {
                     m.put(k + "/반영 후 재개 끔", p.with(Safety.ON.without("gate")));
                     m.put(k + "/잔액 번호 확인 끔", p.with(Safety.ON.without("version")));
                 }
+            }
+            case "double", "single" -> {
+                for (int n = 1; n <= 2; n++) for (var k : new String[]{"FIXED", "RESERVED", "SNAPSHOT", "HYBRID", "ESCROW"}) m.put(k + "/대행 " + n + "곳", policy(k, Map.of()));
             }
             case "hub" -> {
                 var p = policy("ESCROW", Map.of());

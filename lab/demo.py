@@ -60,8 +60,8 @@ def snapshot():
         return dict(last[b], power=state["power"][b], cut=state["cut"][b])
     views = dict(zip(BANKS, pool.map(one, BANKS)))
     due = lambda b, key: sum(d["amount"] for d in views[b]["due"] if d["account"] == key)
-    # 대행 은행이 받을 돈과 원 은행이 줄 돈의 차이. 원 은행이 꺼져 있는 동안 벌어지고 복구되면 0이 된다
-    gaps = {b: -due(BANKS[(i + 1) % 3], f"DUE_FROM:{b}") - due(b, f"DUE_TO:{BANKS[(i + 1) % 3]}") for i, b in enumerate(BANKS)}
+    # 대신한 은행들이 받을 돈과 원 은행이 줄 돈의 차이. 원 은행이 꺼져 있는 동안 벌어지고 복구되면 0이 된다
+    gaps = {b: sum(-due(x, f"DUE_FROM:{b}") - due(b, f"DUE_TO:{x}") for x in BANKS if x != b) for b in BANKS}
     return {"hub": next((v for v in (http(h, "/view", timeout=0.8) for h in HUBS) if v), None), "banks": views, "gaps": gaps, "auto": state["auto"], "policy": state["policy"], "tally": tally}
 
 

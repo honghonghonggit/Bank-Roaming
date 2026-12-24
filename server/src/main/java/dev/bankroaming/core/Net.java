@@ -49,7 +49,6 @@ public final class Net {
 
     public List<String> banks() { return banks; }
     public List<String> hubs() { return hubs; }
-    public String next(String bank) { return banks.get((banks.indexOf(bank) + 1) % banks.size()); }
 
     private static String requestText(String from, String to, String path, String time, byte[] body) {
         return String.join("|", "req", from, to, path, time, Sign.hash(body));

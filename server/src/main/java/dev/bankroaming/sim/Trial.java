@@ -22,7 +22,7 @@ final class Trial {
         long outageAffordableAmt, outageApprovedAmt, overdraft, maxOverdraft; int overdraftCustomers;
         double tiedPct; long recoverMsSum, recoverMsMax; int recovers;
         int directPays, directAffordable, directApproved; long attackBalance, attackLoss; String attackType;
-        int standinCount, matched, cancelled, directDeclinedTied, unheard, unanswered;
+        int standinCount, matched, cancelled, directDeclinedTied, unheard, unanswered, borrowed; int hubs, standins;
         List<String> violations = new ArrayList<>();
     }
 
@@ -43,7 +43,7 @@ final class Trial {
     Trial(long seed, String scenario) {
         this.seed = seed;
         this.scenario = scenario;
-        this.attack = !List.of("random", "hub").contains(scenario);
+        this.attack = !List.of("random", "hub", "double").contains(scenario);
         var r = new Random(seed);
         for (var b : World.BANKS) {
             var m = new LinkedHashMap<String, Long>();
@@ -95,6 +95,16 @@ final class Trial {
             if (r.nextInt(5) == 0) { long a3 = at + r.nextInt((int) len); add(a3, a3 + 2000 + r.nextInt(10_000), types[r.nextInt(3)], World.BANKS.get((World.BANKS.indexOf(v) + 1) % 3)); }
         }
         if (scenario.equals("hub")) return;
+        if (scenario.equals("double")) {
+            // 위의 무작위 장애 대신, 이웃한 두 은행이 겹쳐서 멈춘다. 무엇이 먼저인지와 종류는 무작위다
+            faults.clear();
+            int v = r.nextInt(3);
+            for (int k = 0; k < 2; k++) {
+                long at = 15_000 + k * 50_000L + r.nextInt(10_000);
+                for (int d = 0; d < 2; d++) { long a = at + r.nextInt(6_000); add(a, a + 12_000 + r.nextInt(15_000), types[r.nextInt(3)], World.BANKS.get((v + k + d) % 3)); }
+            }
+            return;
+        }
         // 중계 서버 장애. 은행 장애와 겹치도록 따로 뽑는다
         for (int i = r.nextInt(3); i > 0; i--) {
             String h = World.HUBS.get(r.nextInt(3));
@@ -128,7 +138,7 @@ final class Trial {
 
     Result run(World w, Policy policy) {
         var out = new Result();
-        out.seed = seed; out.policy = policy.kind().name(); out.quotaPct = policy.quotaPct(); out.cap = policy.cap();
+        out.seed = seed; out.hubs = w.hubs.size(); out.standins = w.standins; out.policy = policy.kind().name(); out.quotaPct = policy.quotaPct(); out.cap = policy.cap();
         w.late = scenario.equals("reorder") ? 0.3 : 0.02;
         w.reset(seed, policy, customers, 0.01, 0.02);
 
@@ -178,6 +188,7 @@ final class Trial {
                     if (!counted.add(p.pid)) return;
                     boolean can = truth.get(p.customer) >= p.amount;
                     out.unanswered++;
+                    w.log(p.pid + " 끝내 답 없음, 처음 보낸 때 " + p.at);
                     if (inOutage) { out.outagePays++; if (can) { out.outageAffordable++; out.outageAffordableAmt += p.amount; out.falseDeclines++; } }
                     else { out.normalPays++; if (can) out.normalAffordable++; }
                 });

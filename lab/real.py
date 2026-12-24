@@ -2,7 +2,8 @@
 
 사용법: python lab/real.py [반복 횟수, 기본 5]
 장애: KILL(프로세스 강제 종료), CUT_HUB(중계 서버와만 끊김), ISOLATE(다른 은행과도 끊김)
-      KILL_HUB(중계 서버 한 대 강제 종료), KILL_BOTH(A은행과 중계 서버 한 대를 함께), CUT_ONE_HUB(중계 서버 한 대가 모두와 끊김)
+      KILL_HUB(중계 서버 한 대 강제 종료), KILL_BOTH(A은행과 중계 서버 한 대를 함께), CUT_ONE_HUB(중계 서버 한 대가 모두와 끊김),
+      KILL_AB(A은행과 첫 번째 대행 은행을 함께)
 """
 import csv, random, sys, threading, time
 from cluster import BANKS, HUBS, ROOT, Cluster, http, order
@@ -10,7 +11,7 @@ from cluster import pay as send
 
 POLICIES = [("NONE", 0, 0), ("FIXED", 0, 50_000), ("RESERVED", 30, 0), ("SNAPSHOT", 0, 0), ("HYBRID", 15, 50_000), ("ESCROW", 50, 100_000)]
 FAULTS = ["KILL", "CUT_HUB", "ISOLATE"]
-HUB_FAULTS = ["KILL_HUB", "KILL_BOTH", "CUT_ONE_HUB"]      # 승인 방식과 상관없는 장애라 예약 개선판으로만 잰다
+MORE_FAULTS = ["KILL_HUB", "KILL_BOTH", "CUT_ONE_HUB", "KILL_AB"]      # 승인 방식과 상관없는 장애라 예약 개선판으로만 잰다
 RATE, WARM, OUTAGE, TAIL = 60, 4.0, 8.0, 3.0      # 초당 결제 수, 장애 전, 장애, 복구 뒤(초)
 
 
@@ -31,10 +32,9 @@ def check(accounts0):
                 bad.append("OPEN")
             elif fin.setdefault(p["pid"], p) != p:
                 bad.append("SPLIT_DECISION")
-    for i, b in enumerate(BANKS):
-        d, peer = banks[b], banks[BANKS[(i + 1) % 3]]
+    for b in BANKS:
+        d, others = banks[b], [x for x in BANKS if x != b]
         sums = {s["account"]: s["amount"] for s in d["sums"]}
-        psums = {s["account"]: s["amount"] for s in peer["sums"]}
         if d["disputes"]:
             bad.append("DISPUTE")
         if d["unbalanced"]:
@@ -52,9 +52,11 @@ def check(accounts0):
                     bad.append("STATE")
         if sums.get("CLEARING", 0) != sum(p["amount"] for p in fin.values() if p["authorizer"] == b):
             bad.append("CLEARING")
-        if sums.get(f"DUE_TO:{BANKS[(i + 1) % 3]}", 0) + psums.get(f"DUE_FROM:{b}", 0) != 0:
-            bad.append("INTERBANK")
-        if sum(a["held"] for a in d["accounts"]) != peer["remaining"]:
+        for x in others:
+            back = sum(s["amount"] for s in banks[x]["sums"] if s["account"] == f"DUE_FROM:{b}")
+            if sums.get(f"DUE_TO:{x}", 0) + back != 0:
+                bad.append("INTERBANK")
+        if sum(a["held"] for a in d["accounts"]) != sum(r["amount"] for x in others for r in banks[x]["remaining"] if r["home"] == b):
             bad.append("QUOTA")
     return sorted(set(bad)), [e for h in hubs for e in h["log"]], fin
 
@@ -87,7 +89,7 @@ def trial(c, seed, policy, fault):
     for t in threads:
         t.start()
     time.sleep(max(0, t0 + WARM - time.time()))
-    victims = {"KILL": ["A"], "KILL_HUB": ["H1"], "KILL_BOTH": ["A", "H1"]}.get(fault, [])
+    victims = {"KILL": ["A"], "KILL_HUB": ["H1"], "KILL_BOTH": ["A", "H1"], "KILL_AB": ["A", "B"]}.get(fault, [])
     for v in victims:
         c.kill(v)
     if fault == "CUT_ONE_HUB":
@@ -99,8 +101,8 @@ def trial(c, seed, policy, fault):
     for v in victims:
         c.start(v)
     c.wait(victims)
-    if "A" in victims:
-        http("A", "/dev/policy", {"policy": policy[0], "quotaPct": policy[1], "cap": policy[2], "customers": {}, "keys": {}})
+    for v in set(victims) & set(BANKS):
+        http(v, "/dev/policy", {"policy": policy[0], "quotaPct": policy[1], "cap": policy[2], "customers": {}, "keys": {}})
     if not victims:
         c.block("H1" if fault == "CUT_ONE_HUB" else "A", [])
     up, up_ms = time.time() - t0, time.time() * 1000
@@ -121,10 +123,10 @@ def trial(c, seed, policy, fault):
     ok = [x for x in a_out if x[3] == "APPROVED"]
     first = [x for x in ok if x[0] < down + 2]
     normal = [x[2] for x in rows if x[0] < down - 0.5]
-    others = [x for x in rows if x[1] != "A" and down < x[0] < up]
+    others = [x for x in rows if x[1] == "C" and down < x[0] < up]
     return {
         "policy": policy[0], "fault": fault, "seed": seed, "payments": len(rows), "no_answer": sum(x[3] == "NONE" for x in rows),
-        "outage_a": len(a_out), "outage_a_ok": len(ok), "others": len(others), "others_ok": sum(x[3] == "APPROVED" for x in others),
+        "outage_a": len(a_out), "outage_a_ok": len(ok), "outage_c": len(others), "outage_c_ok": sum(x[3] == "APPROVED" for x in others),
         # 장애 뒤 처음 들어온 A은행 고객 결제가 승인되기까지 걸린 시간
         "first_ok_ms": round(min(((x[0] - down) * 1000 + x[2] for x in first), default=-1)),
         "normal_p50": q(normal, .5), "normal_p99": q(normal, .99),
@@ -138,9 +140,10 @@ if __name__ == "__main__":
     c, out = Cluster("lab"), []
     try:
         c.start_all()
+        trial(c, 1, POLICIES[-1], "KILL_HUB")      # 막 켠 자바는 느리다. 한 번 돌려 몸을 풀고 결과는 버린다
         # 시간이 지나며 서버가 빨라지는 영향이 한 방식에 몰리지 않게 반복마다 순서를 섞는다
         for rep in range(reps):
-            jobs = [(p, f) for p in POLICIES for f in FAULTS] + [(POLICIES[-1], f) for f in HUB_FAULTS]
+            jobs = [(p, f) for p in POLICIES for f in FAULTS] + [(POLICIES[-1], f) for f in MORE_FAULTS]
             random.Random(rep).shuffle(jobs)
             for p, f in jobs:
                 row = trial(c, 1000 + rep, p, f)

@@ -10,7 +10,7 @@ final class Checker {
     static boolean quiet(World w) {
         for (var b : World.BANKS) {
             var db = w.bank.get(b).db();
-            if (db.num("select (select count(*) from advice where not acked) + (select count(*) from grant_out where not acked) + (select count(*) from reclaim where got is null)") > 0) return false;
+            if (db.num("select (select count(*) from advice where not acked) + (select count(*) from grant_out where not acked) + (select count(*) from reclaim where got is null) + (select count(*) from borrow where got is null)") > 0) return false;
         }
         for (var h : w.hubs) if (w.hub.get(h).db().num("select (select count(*) from payment where not decided) + (select count(*) from cancel_out where not done) + (select count(*) from bank_status where state <> 'UP')") > 0) return false;
         return true;
@@ -48,7 +48,8 @@ final class Checker {
                 if (low > 0) {
                     out.overdraft += low; if (r.getString(1).compareTo(b + String.format("%03d", Trial.CUSTOMERS - Trial.ATTACKERS)) >= 0) out.attackLoss += low; out.overdraftCustomers++; out.maxOverdraft = Math.max(out.maxOverdraft, low);
                     if (policy.kind() == Policy.Kind.RESERVED || policy.kind() == Policy.Kind.ESCROW || policy.kind() == Policy.Kind.NONE) bad.add("OVERDRAFT " + r.getString(1) + " " + low);
-                    if (policy.kind() == Policy.Kind.HYBRID && low > policy.cap()) bad.add("OVER_CAP " + r.getString(1) + " " + low);
+                    // 상한은 대행 은행마다 따로 센다. 두 은행은 서로의 승인을 모르므로 합치면 은행 수만큼 커질 수 있다
+                    if (policy.kind() == Policy.Kind.HYBRID && low > policy.cap() * w.standins) bad.add("OVER_CAP " + r.getString(1) + " " + low);
                 }
             });
 
@@ -73,16 +74,17 @@ final class Checker {
             long clearing = db.num("select coalesce(sum(amount),0) from entry where account = 'CLEARING'");
             if (clearing != owed) bad.add("CLEARING " + b + " 가게에 줄 돈 " + owed + " 장부 " + clearing);
 
-            String peer = w.standinsOf(b).getFirst();
-            var pdb = w.bank.get(peer).db();
-            long dueTo = db.num("select coalesce(sum(amount),0) from entry where account = ?", "DUE_TO:" + peer);
-            long dueFrom = pdb.num("select coalesce(sum(amount),0) from entry where account = ?", "DUE_FROM:" + b);
-            if (dueTo + dueFrom != 0) bad.add("INTERBANK " + b + "가 줄 돈 " + dueTo + ", " + peer + "가 받을 돈 " + -dueFrom);
-
-            long held = db.num("select coalesce(sum(held),0) from account");
-            long remaining = pdb.num("select coalesce(sum(remaining),0) from right_in where home = ?", b);
+            long held = db.num("select coalesce(sum(held),0) from account"), remaining = 0;
+            for (var peer : World.BANKS) if (!peer.equals(b)) {
+                var pdb = w.bank.get(peer).db();
+                long dueTo = db.num("select coalesce(sum(amount),0) from entry where account = ?", "DUE_TO:" + peer);
+                long dueFrom = pdb.num("select coalesce(sum(amount),0) from entry where account = ?", "DUE_FROM:" + b);
+                if (dueTo + dueFrom != 0) bad.add("INTERBANK " + b + "가 줄 돈 " + dueTo + ", " + peer + "가 받을 돈 " + -dueFrom);
+                remaining += pdb.num("select coalesce(sum(remaining),0) from right_in where home = ?", b);
+            }
             if (held != remaining) bad.add("QUOTA " + b + " 묶은 돈 " + held + " 대행 한도 " + remaining);
 
+            out.borrowed += (int) db.num("select count(*) from borrow where got > 0");
             out.standinCount += (int) db.num("select count(*) from payment where state='STANDIN'");
             out.matched += (int) db.num("select count(*) from entry where kind='MATCH'") / 2;
             out.cancelled += (int) db.num("select count(*) from entry where kind='CANCEL' and account='CLEARING'");

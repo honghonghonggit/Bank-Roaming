@@ -11,8 +11,10 @@ server:
   port: ${PORT:8101}
 roaming:
   bank-id: ${BANK_ID:A}
-  # 은행 목록. 순서가 대행 관계다(A는 B가, B는 C가, C는 A가 대신한다)
+  # 은행 목록. 순서가 대행 관계다(A는 B와 C가, B는 C와 A가 대신한다)
   banks: ${BANKS:A=http://127.0.0.1:8101,B=http://127.0.0.1:8102,C=http://127.0.0.1:8103}
+  # 은행마다 대신할 은행 수
+  standins: ${STANDINS:2}
   # 중계 서버 목록. 과반이 살아 있으면 결제가 이어진다
   hub-id: ${HUB_ID:H1}
   hubs: ${HUBS:H1=http://127.0.0.1:8100,H2=http://127.0.0.1:8110,H3=http://127.0.0.1:8120}

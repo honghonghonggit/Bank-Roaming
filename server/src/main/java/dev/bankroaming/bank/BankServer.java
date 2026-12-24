@@ -1,5 +1,6 @@
 package dev.bankroaming.bank;
 
+import dev.bankroaming.bank.BankService.*;
 import dev.bankroaming.core.*;
 import dev.bankroaming.core.Msg.*;
 import java.util.*;
@@ -17,13 +18,15 @@ import tools.jackson.databind.json.JsonMapper;
 @RestController
 @ConditionalOnProperty(name = "role", havingValue = "bank")
 public class BankServer {
+    public static final long PEER_TIMEOUT = 300, VIA_TIMEOUT = 500;
     private final BankService bank;
     private final Net net;
     private final boolean dev;
 
-    BankServer(DataSource ds, JsonMapper json, @Value("${roaming.bank-id}") String id, @Value("${roaming.banks}") String banks, @Value("${roaming.hubs}") String hubs, @Value("${roaming.key-dir}") String keyDir, @Value("${roaming.dev}") boolean dev) {
-        bank = new BankService(id, new Db(ds, "bank.sql"), Policy.of("ESCROW", 50, 200_000));
+    BankServer(DataSource ds, JsonMapper json, @Value("${roaming.bank-id}") String id, @Value("${roaming.banks}") String banks, @Value("${roaming.hubs}") String hubs, @Value("${roaming.standins}") int standins, @Value("${roaming.key-dir}") String keyDir, @Value("${roaming.dev}") boolean dev) {
         net = new Net(id, banks, hubs, keyDir, json);
+        bank = new BankService(id, net.banks(), new Db(ds, "bank.sql"), Policy.of("ESCROW", 50, 100_000));
+        bank.useStandins(standins);
         this.dev = dev;
     }
 
@@ -31,11 +34,19 @@ public class BankServer {
     @PostMapping("/hub/ping") boolean ping() { return true; }
     @PostMapping("/hub/debit") Reply debit(@RequestBody Order o) { return withdraw(o, false); }
     @PostMapping("/hub/standin") Reply standin(@RequestBody Order o) {
-        var first = bank.authorizeStandin(o, false);
-        if (!first.status().equals("NEED_HOME")) return first;
-        var r = net.post(o.home(), "/peer/debit", o, Reply.class, 500);
-        if (r == null || r.status().equals("STANDIN")) return bank.authorizeStandin(o, true);
-        return r.status().equals("APPROVED") ? new Reply("VIA_HOME", null) : r;
+        var r = bank.authorizeStandin(o, Tried.NOTHING);
+        if (r.status().equals("NEED_HOME")) {
+            var h = net.post(o.home(), "/peer/debit", o, Reply.class, VIA_TIMEOUT);
+            if (h != null && !h.status().equals("STANDIN")) return h.status().equals("APPROVED") ? new Reply("VIA_HOME", null) : h;
+            r = bank.authorizeStandin(o, Tried.HOME);
+        }
+        if (!r.status().equals("NEED_BORROW")) return r;
+        bank.borrowOf(o).forEach(this::borrow);
+        return bank.authorizeStandin(o, Tried.ALL);
+    }
+    private void borrow(BorrowJob j) {
+        var got = net.post(j.lender(), "/peer/lend", j.ask(), Long.class, PEER_TIMEOUT);
+        if (got != null) bank.applyBorrow(j, got);
     }
     @PostMapping("/hub/cancel") boolean cancel(@RequestBody Cancel c) {
         if (c.home().equals(bank.id)) bank.cancelDebit(c.pid()); else bank.cancelStandin(c.pid(), c.home());
@@ -54,13 +65,15 @@ public class BankServer {
     private Reply withdraw(Order o, boolean direct) {
         var first = direct ? bank.direct(o, false) : bank.debit(o, false);
         if (!first.status().equals("NEED_RECLAIM")) return first;
-        reclaim(bank.reclaimOf(o, direct));
+        var jobs = bank.reclaimsOf(o, direct);
+        // 두 은행에 동시에 묻는다. 한 곳이 꺼져 있어도 기다리는 시간이 두 배가 되지 않는다.
+        try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) { jobs.forEach(j -> pool.submit(() -> reclaim(j))); }
         return direct ? bank.direct(o, true) : bank.debit(o, true);
     }
 
-    private void reclaim(Reclaim q) {
-        var got = net.post(net.next(bank.id), "/peer/reclaim", q, Long.class, 300);
-        if (got != null) bank.applyReclaim(q, got);
+    private void reclaim(ReclaimJob j) {
+        var got = net.post(j.bank(), "/peer/reclaim", j.q(), Long.class, PEER_TIMEOUT);
+        if (got != null) bank.applyReclaim(j, got);
     }
 
     // ── 다른 은행이 부르는 것 ──
@@ -75,27 +88,28 @@ public class BankServer {
     @PostMapping("/peer/keys") boolean keys(@RequestHeader("X-From") String f, @RequestBody KeyBatch b) { same(b.home(), f); bank.receiveKeys(b); return true; }
     @PostMapping("/peer/snapshots") boolean snapshots(@RequestHeader("X-From") String f, @RequestBody SnapshotBatch b) { same(b.home(), f); bank.receiveSnapshots(b); return true; }
     @PostMapping("/peer/reclaim") long reclaimed(@RequestHeader("X-From") String f, @RequestBody Reclaim q) { same(q.home(), f); return bank.reclaim(q); }
+    @PostMapping("/peer/lend") long lend(@RequestHeader("X-From") String f, @RequestBody Lend q) { return bank.lend(f, q); }
 
     @EventListener(ApplicationReadyEvent.class)
     void loops() {
-        String peer = net.next(bank.id);
         for (var h : net.banks()) if (!h.equals(bank.id)) Net.loop("advice-" + h, 200, () -> {
             var b = bank.openAdvices(h);
             if (b.items().isEmpty()) return;
             var acks = net.post(h, "/peer/advices", b, AdviceAck[].class, 1000);
             if (acks != null) bank.ackAdvices(h, List.of(acks));
         });
-        Net.loop("share", 1000, () -> {
-            bank.refill();
-            var g = bank.openGrants();
+        Net.loop("refill", 1000, bank::refill);
+        for (var peer : bank.standinsOf(bank.id)) Net.loop("share-" + peer, 1000, () -> {
+            var g = bank.openGrants(peer);
             if (!g.items().isEmpty() && net.post(peer, "/peer/grants", g, Boolean.class, 1000) != null)
                 bank.ackGrants(g.items().stream().map(Grant::id).toList());
-            var k = bank.openKeys();
-            if (!k.items().isEmpty() && net.post(peer, "/peer/keys", k, Boolean.class, 1000) != null) bank.ackKeys(k.items());
-            var s = bank.openSnapshots();
-            if (!s.items().isEmpty() && net.post(peer, "/peer/snapshots", s, Boolean.class, 1000) != null) bank.ackSnapshots(s.items());
-            bank.openReclaims().forEach(this::reclaim);
+            var k = bank.openKeys(peer);
+            if (!k.items().isEmpty() && net.post(peer, "/peer/keys", k, Boolean.class, 1000) != null) bank.ackKeys(peer, k.items());
+            var s = bank.openSnapshots(peer);
+            if (!s.items().isEmpty() && net.post(peer, "/peer/snapshots", s, Boolean.class, 1000) != null) bank.ackSnapshots(peer, s.items());
         });
+        Net.loop("reclaim", 1000, () -> bank.openReclaims().forEach(this::reclaim));
+        Net.loop("borrow", 1000, () -> bank.openBorrows().forEach(this::borrow));
     }
 
     // ── 시연과 실험용 ──
@@ -116,10 +130,10 @@ public class BankServer {
             "payments", sql.sql("select pid, via, state, amount from payment").query().listOfRows(),
             "standins", sql.sql("select pid, home, state from standin").query().listOfRows(),
             "sums", sql.sql("select account, sum(amount) as amount from entry group by account").query().listOfRows(),
-            "remaining", bank.db().num("select coalesce(sum(remaining),0) from right_in"),
+            "remaining", sql.sql("select home, sum(remaining) as amount from right_in group by home").query().listOfRows(),
             "disputes", bank.db().num("select count(*) from dispute"),
             "unbalanced", bank.db().num("select count(*) from (select pid from entry group by pid having sum(amount) <> 0) x"),
-            "open", bank.db().num("select (select count(*) from advice where not acked) + (select count(*) from grant_out where not acked) + (select count(*) from reclaim where got is null)"));
+            "open", bank.db().num("select (select count(*) from advice where not acked) + (select count(*) from grant_out where not acked) + (select count(*) from reclaim where got is null) + (select count(*) from borrow where got is null)"));
     }
     record Reset(String policy, int quotaPct, long cap, Map<String, Long> customers, Map<String, String> keys) {}
     @PostMapping("/dev/reset") boolean reset(@RequestBody Reset r) {
