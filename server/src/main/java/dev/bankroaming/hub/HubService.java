@@ -97,6 +97,14 @@ public class HubService {
         });
     }
 
+    /**
+     * 맡기에 실패했으면 "처리 중" 표시를 바로 내린다. 남겨 두면 가게가 번갈아 다시 보낼 때 두 서버가 서로의 표시에 막혀 끝나지 않는다.
+     * 약속한 순번은 그대로 두므로 안전에는 영향이 없다.
+     */
+    public void release(String pid, long ballot) {
+        db.sql.sql("update payment set touched_ms = least(touched_ms, ?) where pid=? and promised=? and not decided").params(clock.getAsLong() - LEASE_MS, pid, ballot).update();
+    }
+
     /** 이 서버가 다음에 쓸 순번의 바닥. 자기가 약속한 것보다 커야 한다. */
     public long promised(String pid) {
         return db.sql.sql("select promised from payment where pid=?").param(pid).query(Long.class).optional().orElse(0L);

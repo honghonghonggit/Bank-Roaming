@@ -207,6 +207,20 @@ class SimTest {
         assertEquals(1000, a.db().num("select balance from account where id='A000'"));
     }
 
+    @Test void 남은_두_서버가_번갈아_맡으려_해도_서로_막지_않는다() {
+        fresh(Policy.of("ESCROW", 50, 100_000));
+        world.runUntil(3000);
+        var o = Trial.signed("p", "A", "A000", 1000);
+        // H1이 결제를 맡자마자 죽었다. H3에는 조금 늦게 적혀서 두 서버의 "처리 중" 표시가 풀리는 때가 다르다.
+        world.at(3000, () -> { world.hub.get("H2").prepare(new Prepare(o, 16, false)); world.crash("H1"); });
+        world.at(3400, () -> world.hub.get("H3").prepare(new Prepare(o, 16, false)));
+        var got = new java.util.ArrayList<String>();
+        // 가게는 답이 없으면 0.3초마다 다음 서버로 다시 보낸다.
+        for (int i = 0; i < 40; i++) { var h = i % 2 == 0 ? "H2" : "H3"; world.at(3050 + i * 300L, () -> { if (got.isEmpty()) world.flow.get(h).pay(o, a -> { if (!List.of("BUSY", "RETRY").contains(a.status())) got.add(a.status()); }); }); }
+        world.runUntil(8000);
+        assertEquals(List.of("APPROVED"), got);
+    }
+
     private static void shareKeys() { world.bank.get("B").receiveKeys(world.bank.get("A").openKeys("B")); }
 
     private static dev.bankroaming.bank.BankService fresh(Policy p) {

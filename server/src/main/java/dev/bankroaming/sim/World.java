@@ -42,7 +42,7 @@ final class World {
     final Map<String, Node> nodes = new LinkedHashMap<>();
     final Map<String, BankService> bank = new LinkedHashMap<>();
     final Map<String, HubService> hub = new LinkedHashMap<>();
-    private final Map<String, HubFlow> flow = new HashMap<>();
+    final Map<String, HubFlow> flow = new HashMap<>();
     /** 이번 실험에서 쓰는 중계 서버. 한 대일 때와 여러 대일 때를 비교한다. */
     List<String> hubs = HUBS;
     /** 은행마다 대신할 은행 수. */

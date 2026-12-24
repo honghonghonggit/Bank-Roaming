@@ -90,7 +90,7 @@ public final class HubFlow {
         final Consumer<Answer> cb;
         final boolean cleanup;
         final Set<String> unsure = new LinkedHashSet<>();   // 돈을 움직였을 수 있는 은행
-        boolean ended, takeover;
+        boolean ended, takeover, busy;                      // busy: 다른 서버가 처리 중이라고 답한 서버가 있음
         long ballot, seen, waited;
         Next next;
         int tries;
@@ -117,6 +117,7 @@ public final class HubFlow {
             if (ended) return;
             seen = Math.max(seen, hub.promised(o.pid()));
             ballot = (seen / 16 + 1) * 16 + index;
+            busy = false;
             int r = ++round;
             var got = new ArrayList<Promise>();
             int[] left = {peers.size()};
@@ -132,11 +133,22 @@ public final class HubFlow {
                 seen = Math.max(seen, p.promised());
                 if (p.decided() != null) { round++; hub.decide(new Decided(o, p.decided()), false); decided(p.decided()); return; }
                 if (p.reused()) { round++; answer(new Answer("DECLINED", "PID_REUSED", null)); return; }
-                if (p.busy()) { round++; answer(new Answer("BUSY", null, null)); return; }
+                if (p.busy()) {
+                    // 자기 서버의 표시에 막혔으면 다른 서버에는 묻지도 않는다. 물으면 그쪽 표시만 새로 늘어난다.
+                    if (left[0] == peers.size()) { round++; answer(new Answer("BUSY", null, null)); return; }
+                    busy = true;
+                    // 죽은 서버의 답까지 기다리지 않고 바로 내린다. 그 사이에 온 다른 서버가 우리 표시에 막히지 않게 한다.
+                    hub.release(o.pid(), ballot);
+                }
                 if (p.ok()) got.add(p);
+                else if (!p.busy()) retrySoon(r, force);
             }
             if (got.size() >= majority) { round++; prepared(got); }
-            else if (got.size() + left[0] < majority) { round++; again(force); }
+            else if (got.size() + left[0] < majority) {
+                round++;
+                if (busy) answer(new Answer("BUSY", null, null));
+                else again(force);
+            }
         }
 
         /** 다른 서버와 순번이 부딪쳤거나 과반이 답하지 않았다. 같은 순간에 또 부딪치지 않게 조금 다르게 쉰다. */
@@ -144,6 +156,15 @@ public final class HubFlow {
             // 메시지 하나가 사라진 것일 수 있어 두 번 더 해 보고, 그래도 안 되면 다른 중계 서버로 보내게 한다. 아직 아무 은행도 부르지 않았다.
             if (!cleanup && !takeover && mine == null && unsure.isEmpty() && tries >= 2) { answer(new Answer("RETRY", null, null)); return; }
             backOff(force);
+        }
+
+        /**
+         * 더 큰 순번을 본 서버가 있다. 죽은 서버의 답까지 기다리면 그 사이 순번이 또 밀리므로, 조금만 쉬고 더 큰 순번으로 다시 맡는다.
+         * 그 전에 과반이 모이면 round가 바뀌어 아무 일도 하지 않는다.
+         */
+        private void retrySoon(int r, boolean force) {
+            long ms = 50L << Math.min(tries++, 6);
+            out.later(ms + out.random((int) ms), () -> locked(lock, () -> { if (r == round) prepareLocked(force); }));
         }
 
         /** 갈수록 길게 쉰다. 느려진 서버가 계속 더 큰 순번으로 끼어들면 멀쩡한 서버도 끝내지 못한다. */
