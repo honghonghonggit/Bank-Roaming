@@ -222,8 +222,10 @@ public final class HubFlow {
                 if (next) standin(left);
                 else if (x == null) propose(new Value("DECLINED", null, "STANDIN_TIMEOUT", ""));
                 else if (x.status().equals("APPROVED")) propose(new Value("APPROVED", st, null, ""));
-                else if (x.status().equals("VIA_HOME")) { unsure.remove(st); propose(new Value("APPROVED", o.home(), null, "")); }
-                else { unsure.remove(st); propose(new Value("DECLINED", null, x.reason(), "")); }
+                // 여기서 st를 "돈을 안 움직였다"고 보면 안 된다. 같은 요청이 겹쳐 닿으면 대행 은행이 하나에는 원 은행의 답을 전하고
+                // 다른 하나는 스스로 승인할 수 있다. 취소를 보내 두면 어느 쪽이 먼저든 표시가 남아 하나로 정리된다.
+                else if (x.status().equals("VIA_HOME")) propose(new Value("APPROVED", o.home(), null, ""));
+                else propose(new Value("DECLINED", null, x.reason(), ""));
             }));
         }
 

@@ -8,6 +8,8 @@ import java.util.*;
 
 /** 시드 하나로 만든 결제와 장애를 한 번 돌리고 장부를 검사한다. 결제와 장애는 승인 방식과 무관하게 시드로만 정해진다. */
 final class Trial {
+    /** 메시지가 사라지거나 두 번 가는 비율. 드문 버그를 찾을 때 loss=, dup=로 심하게 올린다. */
+    static double LOSS = 0.01, DUP = 0.02;
     static final long LENGTH = 120_000;
     static final int CUSTOMERS = 20;
 
@@ -140,7 +142,7 @@ final class Trial {
         var out = new Result();
         out.seed = seed; out.hubs = w.hubs.size(); out.standins = w.standins; out.policy = policy.kind().name(); out.quotaPct = policy.quotaPct(); out.cap = policy.cap();
         w.late = scenario.equals("reorder") ? 0.3 : 0.02;
-        w.reset(seed, policy, customers, 0.01, 0.02);
+        w.reset(seed, policy, customers, LOSS, DUP);
 
         // 실제로 있어야 할 잔액. 은행 장부와 따로 계산해서 비교한다.
         var truth = new HashMap<String, Long>();

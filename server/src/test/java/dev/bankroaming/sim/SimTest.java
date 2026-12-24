@@ -190,6 +190,23 @@ class SimTest {
         assertEquals(16, again.prior());                                 // 앞선 시도가 있었다는 사실은 숨기지 않는다
     }
 
+    @Test void 원_은행의_승인을_전한_대행_은행에도_취소_표시를_남긴다() {
+        var a = fresh(Policy.of("ESCROW", 50, 100_000));
+        world.runUntil(3000);
+        for (var h : world.hubs) world.cutLink("A", h, true);
+        world.runUntil(8000);
+        var o = Trial.signed("p", "A", "A000", 9000);                    // B의 한도를 넘으므로 B가 A에 물어본다
+        var got = new java.util.ArrayList<String>();
+        world.at(8000, () -> world.pay(o, 0, x -> got.add(x.status() + " " + x.authorizer())));
+        world.runUntil(12_000);
+        assertEquals(List.of("APPROVED A"), got);
+        // 겹쳐 온 요청이 이제야 처리돼도 B가 스스로 승인하면 안 된다.
+        var b = world.bank.get("B");
+        assertEquals("CANCELLED", b.db().sql.sql("select state from standin where pid='p'").query(String.class).single());
+        assertEquals("DECLINED", b.authorizeStandin(o, dev.bankroaming.bank.BankService.Tried.ALL).status());
+        assertEquals(1000, a.db().num("select balance from account where id='A000'"));
+    }
+
     private static void shareKeys() { world.bank.get("B").receiveKeys(world.bank.get("A").openKeys("B")); }
 
     private static dev.bankroaming.bank.BankService fresh(Policy p) {

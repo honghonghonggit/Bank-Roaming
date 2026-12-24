@@ -27,6 +27,8 @@ public final class SimMain {
         long from = Long.parseLong(range[0]), to = Long.parseLong(range[range.length - 1]);
         int workers = Integer.parseInt(opt.getOrDefault("workers", "4"));
 
+        Trial.LOSS = Double.parseDouble(opt.getOrDefault("loss", "0.01"));
+        Trial.DUP = Double.parseDouble(opt.getOrDefault("dup", "0.02"));
         if (opt.containsKey("only")) only = opt.get("only");
 
         if (mode.equals("replay")) {
