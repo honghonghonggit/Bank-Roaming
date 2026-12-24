@@ -67,7 +67,7 @@ public final class SimMain {
             }
             for (var f : fs) f.get();
         }
-        var file = Path.of(opt.getOrDefault("out", "../results"), "sim-" + mode + ".csv");
+        var file = Path.of(opt.getOrDefault("out", "../results"), "sim-" + opt.getOrDefault("name", mode) + ".csv");
         Files.createDirectories(file.getParent());
         var cols = Arrays.stream(Trial.Result.class.getDeclaredFields()).filter(f -> !f.getName().equals("violations")).toList();
         try (var o = new PrintWriter(Files.newBufferedWriter(file))) {

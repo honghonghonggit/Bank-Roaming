@@ -28,10 +28,13 @@ public class HubServer {
     private final boolean dev;
 
     HubServer(DataSource ds, JsonMapper json, @Value("${roaming.hub-id}") String id, @Value("${roaming.banks}") String banks, @Value("${roaming.hubs}") String hubs,
-              @Value("${roaming.standins}") int standins, @Value("${roaming.key-dir}") String keyDir, @Value("${roaming.dev}") boolean dev) {
+              @Value("${roaming.standins}") int standins, @Value("${roaming.key-dir}") String keyDir, @Value("${roaming.dev}") boolean dev, @Value("${roaming.policy}") String policy) {
         net = new Net(id, banks, hubs, keyDir, json);
         hub = new HubService(new Db(ds, "hub.sql"), net.banks(), System::currentTimeMillis, 10_000);
         hub.useStandins(standins);
+        String kind = policy.split(",")[0];
+        // 예약 계열은 한도만큼만 내주므로 돌아온 은행이 장부에 반영하기를 기다릴 필요가 없다
+        hub.useMode(!kind.equals("NONE"), !kind.equals("RESERVED") && !kind.equals("ESCROW"));
         flow = new HubFlow(id, net.hubs(), hub, new Wire());
         this.dev = dev;
     }

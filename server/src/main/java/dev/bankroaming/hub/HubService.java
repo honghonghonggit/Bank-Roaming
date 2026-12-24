@@ -189,9 +189,10 @@ public class HubService {
         return after;
     }
 
+    public void useMode(boolean roaming, boolean gate) { this.roaming = roaming; this.gate = gate; }
+
     public void reset(boolean roaming, boolean gate) {
-        this.roaming = roaming;
-        this.gate = gate;
+        useMode(roaming, gate);
         db.run(() -> {
             db.sql.sql("truncate payment, bank_status, cancel_out, status_log restart identity").update();
             banks.forEach(this::initStatus);

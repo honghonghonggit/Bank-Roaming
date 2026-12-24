@@ -12,21 +12,15 @@ CUSTOMERS = {b: {f"{b}{i:03d}": 300_000 for i in range(6)} for b in BANKS}
 POLICIES = {"RESERVED": (30, 0), "SNAPSHOT": (0, 0), "HYBRID": (15, 50_000), "ESCROW": (50, 100_000), "NONE": (0, 0)}
 FONTS = {f"/fonts/{f.name}": f for f in (ROOT / "web" / "fonts").glob("*.woff2")}
 cluster = Cluster("demo")
-state = {"auto": False, "policy": "ESCROW", "power": {b: "on" for b in BANKS}, "cut": {b: False for b in BANKS}}
+state = {"auto": False, "policy": "ESCROW", "power": {n: "on" for n in BANKS + HUBS}, "cut": {b: False for b in BANKS}}
 last = {b: {"accounts": [], "entries": [], "due": [], "unsent": 0} for b in BANKS}
-tally = {"tried": 0, "ok": 0, "standin": 0}
-lock = threading.Lock()
+hub_order = list(HUBS)      # 켜진 지 오래된 순서. 막 켜진 서버는 꺼진 동안의 결제를 몰라 화면에 쓰지 않는다
 pool = ThreadPoolExecutor(16)
 
 
 def pay(bank, customer, amount):
     o = order("m" + uuid.uuid4().hex[:10], bank, customer, amount)      # 고객 휴대폰이 서명하는 자리
-    during = state["power"][bank] != "on" or state["cut"][bank]
-    r = send(o, random.randrange(3), 10) or {"status": "DECLINED", "reason": "NO_ANSWER", "authorizer": None}
-    if during:
-        with lock:
-            tally["tried"] += 1
-            tally["ok"] += r["status"] == "APPROVED"
+    r = send(o, random.randrange(3), 10) or {"status": "DECLINED", "reason": "NO_HUB", "authorizer": None}
     return dict(r, **o)
 
 
@@ -42,14 +36,15 @@ def reset(policy):
     pct, cap = POLICIES[policy]
     state["policy"] = policy
     cluster.reset(policy, pct, cap, CUSTOMERS)
-    tally.update(tried=0, ok=0, standin=0)
 
 
-def power_on(b):
-    cluster.start(b)
-    cluster.wait([b])
-    http(b, "/dev/policy", dict(zip(("policy", "quotaPct", "cap"), (state["policy"], *POLICIES[state["policy"]])), customers={}, keys={}))
-    state["power"][b] = "on"
+def power_on(n):
+    cluster.start(n)
+    cluster.wait([n])
+    if n in HUBS:
+        hub_order.remove(n)
+        hub_order.append(n)
+    state["power"][n] = "on"
 
 
 def snapshot():
@@ -62,12 +57,12 @@ def snapshot():
     due = lambda b, key: sum(d["amount"] for d in views[b]["due"] if d["account"] == key)
     # 대신한 은행들이 받을 돈과 원 은행이 줄 돈의 차이. 원 은행이 꺼져 있는 동안 벌어지고 복구되면 0이 된다
     gaps = {b: sum(-due(x, f"DUE_FROM:{b}") - due(b, f"DUE_TO:{x}") for x in BANKS if x != b) for b in BANKS}
-    return {"hub": next((v for v in (http(h, "/view", timeout=0.8) for h in HUBS) if v), None), "banks": views, "gaps": gaps, "auto": state["auto"], "policy": state["policy"], "tally": tally}
+    return {"hub": next((v for v in (http(h, "/view", timeout=0.8) for h in list(hub_order) if state["power"][h] == "on") if v), None), "banks": views, "gaps": gaps, "auto": state["auto"], "policy": state["policy"], "hubs": {h: state["power"][h] for h in HUBS}}
 
 
 def act(path, q):
     b = q.get("bank")
-    if b is not None and b not in BANKS:
+    if b is not None and b not in (state["power"] if path in ("/api/kill", "/api/start") else BANKS):
         return {"error": "bank"}
     if path == "/api/pay":
         return pay(b, q["customer"], int(q["amount"]))
@@ -76,7 +71,8 @@ def act(path, q):
     if path == "/api/kill":
         state["power"][b] = "off"
         cluster.kill(b)
-        state["cut"][b] = False
+        if b in BANKS:
+            state["cut"][b] = False
     elif path == "/api/start" and state["power"][b] == "off":
         state["power"][b] = "booting"
         pool.submit(power_on, b)

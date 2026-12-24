@@ -260,7 +260,9 @@ block = f"""{short}
 
 - **공격이 없다면 마지막 잔액이 가장 많이 결제해 줍니다.** 하지만 두 번 쓰기 공격을 받으면 공격한 고객 잔액의 {loss(attack['SNAPSHOT']):.0f}%를 잃습니다.
 - **예약 방식 두 가지는 공격에 잃은 돈이 0원입니다.** 다른 은행에 고객 잔액을 알려 주지도 않습니다. 대신 평소에 돈이 묶입니다.
-- **예약 개선판이 모든 면에서 낫지는 않습니다.** 예약 한도보다 은행이 멈춘 동안은 {pct(main['ESCROW'], 'outageApproved', 'outageAffordable') - pct(main['RESERVED'], 'outageApproved', 'outageAffordable'):+.1f}%p이지만, 창구 출금까지 모두 합치면 {overall(main['ESCROW']) - overall(main['RESERVED']):+.1f}%p입니다.
+- **예약 개선판이 모든 면에서 낫지는 않습니다.** 예약 한도보다 은행이 멈춘 동안은 {pct(main['ESCROW'], 'outageApproved', 'outageAffordable') - pct(main['RESERVED'], 'outageApproved', 'outageAffordable'):+.1f}%p이지만, 떼어 둔 돈 때문에 창구 출금은 {pct(main['ESCROW'], 'directApproved', 'directAffordable') - pct(main['RESERVED'], 'directApproved', 'directAffordable'):+.1f}%p입니다.
+- **은행 두 곳이 겹쳐 멈춰도 이어집니다.** 대신할 은행을 한 곳에서 두 곳으로 늘리니 예약 개선판의 결제 비율이 {rate(dbl('ESCROW', 1), 'outage')}에서 {rate(dbl('ESCROW', 2), 'outage')}로 올랐습니다. 평소에 묶이는 돈은 거의 같습니다.
+- **중계 서버 한 대가 꺼져도 이어집니다.** 실제로 끄고 결제 {int(s([i for i in more if i['fault'] == 'KILL_HUB'], 'payments')):,}건을 보냈을 때 답을 못 받은 결제는 {int(s([i for i in more if i['fault'] == 'KILL_HUB'], 'no_answer'))}건이었습니다.
 - **장부가 틀린 경우는 0번이어야 합니다.** 장애와 공격을 바꿔 가며 {total_runs:,}번, 결제 {int(total_pays):,}건을 가상으로 돌린 결과 {total_bad}번이었습니다. 서버를 실제로 끄고 끊은 {real_n}번에서도 {real_bad}번이었습니다.
 - 은행 서버를 끈 뒤 다른 은행이 첫 결제를 해 주기까지 {med(roam('KILL'), 'first_ok_ms') / 1000:.2f}초, 연결만 끊었을 때는 {med(roam('CUT_HUB', 'ISOLATE'), 'first_ok_ms') / 1000:.2f}초 걸렸습니다(중간값).
 - 가짜 결제와 훔친 요청을 {f_n}번 보냈고 통한 것은 {f_bad}번입니다.
