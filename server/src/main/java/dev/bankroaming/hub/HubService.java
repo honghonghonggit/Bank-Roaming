@@ -59,6 +59,9 @@ public class HubService {
                 insert into payment(pid, home, customer, amount, state, created_ms) values (?,?,?,?,?,?)
                 on conflict do nothing""").params(o.pid(), o.home(), o.customer(), o.amount(), next.name(), clock.getAsLong()).update();
             if (fresh == 1) return new Step(next, null, null, null);
+            // 같은 번호에 내용이 다르면 앞 결제의 결과를 알려 주지 않는다.
+            if (db.num("select count(*) from payment where pid=? and home=? and customer=? and amount=?", o.pid(), o.home(), o.customer(), o.amount()) == 0)
+                return new Step(Next.DONE, "DECLINED", "PID_REUSED", null);
             var cur = current(o.pid());
             return cur.next == Next.DONE ? cur : new Step(Next.BUSY, null, null, null);
         });

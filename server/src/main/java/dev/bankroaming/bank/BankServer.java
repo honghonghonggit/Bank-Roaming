@@ -2,7 +2,6 @@ package dev.bankroaming.bank;
 
 import dev.bankroaming.core.*;
 import dev.bankroaming.core.Msg.*;
-import jakarta.servlet.http.*;
 import java.util.*;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,11 +21,9 @@ public class BankServer {
     private final Net net;
     private final boolean dev;
 
-    BankServer(DataSource ds, JsonMapper json, @Value("${roaming.bank-id}") String id, @Value("${roaming.banks}") String banks, @Value("${roaming.dev}") boolean dev) {
-        // 시계가 뒤로 가면 연락 확인 규칙이 깨지므로 벽시계 대신 단조 시계를 쓴다.
-        bank = new BankService(id, new Db(ds, "bank.sql"), Policy.of("LEASE", 15, 50_000), () -> System.nanoTime() / 1_000_000);
-        bank.started();
-        net = new Net(id, banks, json);
+    BankServer(DataSource ds, JsonMapper json, @Value("${roaming.bank-id}") String id, @Value("${roaming.banks}") String banks, @Value("${roaming.key-dir}") String keyDir, @Value("${roaming.dev}") boolean dev) {
+        bank = new BankService(id, new Db(ds, "bank.sql"), Policy.of("ESCROW", 50, 200_000));
+        net = new Net(id, banks, keyDir, json);
         this.dev = dev;
     }
 
@@ -36,7 +33,7 @@ public class BankServer {
     @PostMapping("/hub/standin") Reply standin(@RequestBody Order o) {
         var first = bank.authorizeStandin(o, false);
         if (!first.status().equals("NEED_HOME")) return first;
-        var r = net.post(o.home(), "/hub/debit", o, Reply.class, 500);
+        var r = net.post(o.home(), "/peer/debit", o, Reply.class, 500);
         if (r == null || r.status().equals("STANDIN")) return bank.authorizeStandin(o, true);
         return r.status().equals("APPROVED") ? new Reply("VIA_HOME", null) : r;
     }
@@ -67,11 +64,17 @@ public class BankServer {
     }
 
     // ── 다른 은행이 부르는 것 ──
-    @PostMapping("/peer/advices") AdviceAck[] advices(@RequestBody AdviceBatch b) { return bank.applyAdvices(b).toArray(AdviceAck[]::new); }
-    @PostMapping("/peer/grants") boolean grants(@RequestBody GrantBatch b) { bank.receiveGrants(b); return true; }
-    @PostMapping("/peer/snapshots") boolean snapshots(@RequestBody SnapshotBatch b) { bank.receiveSnapshots(b); return true; }
-    @PostMapping("/peer/reclaim") long reclaimed(@RequestBody Reclaim q) { return bank.reclaim(q); }
-    @PostMapping("/peer/sync") long sync(@RequestHeader("X-From") String from) { return bank.answerSync(from); }
+    // 본문에 적힌 은행 이름이 요청에 서명한 은행과 같아야 한다. 아니면 C은행이 B은행 행세를 할 수 있다.
+    private static void same(String claimed, String signer) {
+        if (!signer.equals(claimed)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+    }
+    /** 대행 은행이 한도를 넘는 결제를 물어볼 때. */
+    @PostMapping("/peer/debit") Reply asked(@RequestBody Order o) { return withdraw(o, false); }
+    @PostMapping("/peer/advices") AdviceAck[] advices(@RequestHeader("X-From") String f, @RequestBody AdviceBatch b) { same(b.from(), f); return bank.applyAdvices(b).toArray(AdviceAck[]::new); }
+    @PostMapping("/peer/grants") boolean grants(@RequestHeader("X-From") String f, @RequestBody GrantBatch b) { same(b.home(), f); bank.receiveGrants(b); return true; }
+    @PostMapping("/peer/keys") boolean keys(@RequestHeader("X-From") String f, @RequestBody KeyBatch b) { same(b.home(), f); bank.receiveKeys(b); return true; }
+    @PostMapping("/peer/snapshots") boolean snapshots(@RequestHeader("X-From") String f, @RequestBody SnapshotBatch b) { same(b.home(), f); bank.receiveSnapshots(b); return true; }
+    @PostMapping("/peer/reclaim") long reclaimed(@RequestHeader("X-From") String f, @RequestBody Reclaim q) { same(q.home(), f); return bank.reclaim(q); }
 
     @EventListener(ApplicationReadyEvent.class)
     void loops() {
@@ -82,17 +85,13 @@ public class BankServer {
             var acks = net.post(h, "/peer/advices", b, AdviceAck[].class, 1000);
             if (acks != null) bank.ackAdvices(h, List.of(acks));
         });
-        Net.loop("sync", 300, () -> {
-            if (!bank.policy().usesLease()) return;
-            long sent = System.nanoTime() / 1_000_000;
-            var n = net.post(peer, "/peer/sync", "", Long.class, 1000);
-            if (n != null) bank.syncAnswered(sent, n);
-        });
         Net.loop("share", 1000, () -> {
             bank.refill();
             var g = bank.openGrants();
             if (!g.items().isEmpty() && net.post(peer, "/peer/grants", g, Boolean.class, 1000) != null)
                 bank.ackGrants(g.items().stream().map(Grant::id).toList());
+            var k = bank.openKeys();
+            if (!k.items().isEmpty() && net.post(peer, "/peer/keys", k, Boolean.class, 1000) != null) bank.ackKeys(k.items());
             var s = bank.openSnapshots();
             if (!s.items().isEmpty() && net.post(peer, "/peer/snapshots", s, Boolean.class, 1000) != null) bank.ackSnapshots(s.items());
             bank.openReclaims().forEach(this::reclaim);
@@ -118,14 +117,15 @@ public class BankServer {
             "standins", sql.sql("select pid, home, state from standin").query().listOfRows(),
             "sums", sql.sql("select account, sum(amount) as amount from entry group by account").query().listOfRows(),
             "remaining", bank.db().num("select coalesce(sum(remaining),0) from right_in"),
+            "disputes", bank.db().num("select count(*) from dispute"),
             "unbalanced", bank.db().num("select count(*) from (select pid from entry group by pid having sum(amount) <> 0) x"),
             "open", bank.db().num("select (select count(*) from advice where not acked) + (select count(*) from grant_out where not acked) + (select count(*) from reclaim where got is null)"));
     }
-    record Reset(String policy, int quotaPct, long cap, Map<String, Long> customers) {}
+    record Reset(String policy, int quotaPct, long cap, Map<String, Long> customers, Map<String, String> keys) {}
     @PostMapping("/dev/reset") boolean reset(@RequestBody Reset r) {
         devOnly();
         net.blocked.clear();
-        bank.reset(r.customers(), Policy.of(r.policy(), r.quotaPct(), r.cap()));
+        bank.reset(r.customers(), r.keys(), Policy.of(r.policy(), r.quotaPct(), r.cap()));
         return true;
     }
     @PostMapping("/dev/policy") boolean policy(@RequestBody Reset r) { devOnly(); bank.usePolicy(Policy.of(r.policy(), r.quotaPct(), r.cap())); return true; }
@@ -133,17 +133,5 @@ public class BankServer {
     private void devOnly() { if (!dev) throw new ResponseStatusException(HttpStatus.NOT_FOUND); }
 
     @org.springframework.context.annotation.Bean
-    org.springframework.web.filter.OncePerRequestFilter blockFilter() {
-        return new org.springframework.web.filter.OncePerRequestFilter() {
-            @Override protected void doFilterInternal(HttpServletRequest q, HttpServletResponse s, jakarta.servlet.FilterChain c) throws java.io.IOException, jakarta.servlet.ServletException {
-                String from = q.getHeader("X-From");
-                if (from != null && net.blocked.contains(from)) {
-                    try { Thread.sleep(1500); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-                    s.setStatus(503);
-                    return;
-                }
-                c.doFilter(q, s);
-            }
-        };
-    }
+    org.springframework.web.filter.OncePerRequestFilter guard() { return net.guard(); }
 }

@@ -4,9 +4,9 @@
 장애: KILL(프로세스 강제 종료), CUT_HUB(중계 서버와만 끊김), ISOLATE(다른 은행과도 끊김)
 """
 import csv, random, sys, threading, time
-from cluster import BANKS, ROOT, Cluster, http
+from cluster import BANKS, ROOT, Cluster, http, order
 
-POLICIES = [("NONE", 0, 0), ("FIXED", 0, 50_000), ("RESERVED", 30, 0), ("SNAPSHOT", 0, 0), ("HYBRID", 15, 50_000), ("LEASE", 15, 50_000)]
+POLICIES = [("NONE", 0, 0), ("FIXED", 0, 50_000), ("RESERVED", 30, 0), ("SNAPSHOT", 0, 0), ("HYBRID", 15, 50_000), ("ESCROW", 50, 100_000)]
 FAULTS = ["KILL", "CUT_HUB", "ISOLATE"]
 RATE, WARM, OUTAGE, TAIL = 60, 4.0, 8.0, 3.0      # 초당 결제 수, 장애 전, 장애, 복구 뒤(초)
 
@@ -26,6 +26,8 @@ def check(accounts0):
         d, peer = banks[b], banks[BANKS[(i + 1) % 3]]
         sums = {s["account"]: s["amount"] for s in d["sums"]}
         psums = {s["account"]: s["amount"] for s in peer["sums"]}
+        if d["disputes"]:
+            bad.append("DISPUTE")
         if d["unbalanced"]:
             bad.append("UNBALANCED")
         if any(sums.get(a["id"], 0) != a["balance"] for a in d["accounts"]):
@@ -57,21 +59,22 @@ def trial(c, seed, policy, fault):
     while time.time() < end and any((http(b, "/dev/audit", timeout=10) or {"open": 1})["open"] for b in BANKS):
         time.sleep(0.3)
     time.sleep(1.5)
-    t0, rows, threads = time.time(), [], []
+    rows, threads = [], []
 
-    def pay(n, at, bank, who, amount):
+    def pay(o, at, bank):
         time.sleep(max(0, t0 + at - time.time()))
         s = time.time()
-        a = http("HUB", "/payments", {"pid": f"r{n}", "home": bank, "customer": who, "amount": amount}, 8)
+        a = http("HUB", "/payments", o, 8)
         rows.append((at, bank, (time.time() - s) * 1000, a["status"] if a else "NONE"))
 
     total, n, at = WARM + OUTAGE + TAIL + (4 if fault == "KILL" else 0), 0, 0.0
     while at < total:
         at += r.expovariate(RATE)
         b = r.choice(BANKS)
-        threads.append(threading.Thread(target=pay, args=(n, at, b, f"{b}{r.randrange(100):03d}", max(1000, round(9000 * r.lognormvariate(0, 0.8), -2)))))
+        threads.append(threading.Thread(target=pay, args=(order(f"r{n}", b, f"{b}{r.randrange(100):03d}", max(1000, round(9000 * r.lognormvariate(0, 0.8), -2))), at, b)))
         n += 1
     threading.stack_size(256 * 1024)
+    t0 = time.time()      # 서명을 미리 다 만들어 둔 뒤에 시작한다
     for t in threads:
         t.start()
     time.sleep(max(0, t0 + WARM - time.time()))
@@ -84,7 +87,7 @@ def trial(c, seed, policy, fault):
     if fault == "KILL":
         c.start("A")
         c.wait(["A"])
-        http("A", "/dev/policy", {"policy": policy[0], "quotaPct": policy[1], "cap": policy[2], "customers": {}})
+        http("A", "/dev/policy", {"policy": policy[0], "quotaPct": policy[1], "cap": policy[2], "customers": {}, "keys": {}})
     else:
         c.block("A", [])
     up, up_ms = time.time() - t0, time.time() * 1000

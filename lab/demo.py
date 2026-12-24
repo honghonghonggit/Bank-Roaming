@@ -5,12 +5,12 @@
 import json, os, random, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from concurrent.futures import ThreadPoolExecutor
-from cluster import BANKS, ROOT, Cluster, http
+from cluster import BANKS, ROOT, Cluster, http, order
 
 CUSTOMERS = {b: {f"{b}{i:03d}": 300_000 for i in range(6)} for b in BANKS}
-POLICIES = {"RESERVED": (30, 0), "SNAPSHOT": (0, 0), "HYBRID": (15, 50_000), "LEASE": (15, 50_000), "NONE": (0, 0)}
+POLICIES = {"RESERVED": (30, 0), "SNAPSHOT": (0, 0), "HYBRID": (15, 50_000), "ESCROW": (50, 100_000), "NONE": (0, 0)}
 cluster = Cluster("demo")
-state = {"auto": False, "policy": "LEASE", "power": {b: "on" for b in BANKS}, "cut": {b: False for b in BANKS}}
+state = {"auto": False, "policy": "ESCROW", "power": {b: "on" for b in BANKS}, "cut": {b: False for b in BANKS}}
 last = {b: {"accounts": [], "entries": [], "due": [], "unsent": 0} for b in BANKS}
 tally = {"tried": 0, "ok": 0, "standin": 0}
 lock = threading.Lock()
@@ -18,14 +18,14 @@ pool = ThreadPoolExecutor(16)
 
 
 def pay(bank, customer, amount):
-    order = {"pid": "m" + uuid.uuid4().hex[:10], "home": bank, "customer": customer, "amount": amount}
+    o = order("m" + uuid.uuid4().hex[:10], bank, customer, amount)      # 고객 휴대폰이 서명하는 자리
     during = state["power"][bank] != "on" or state["cut"][bank]
-    r = http("HUB", "/payments", order, 6) or {"status": "DECLINED", "reason": "NO_ANSWER", "authorizer": None}
+    r = http("HUB", "/payments", o, 6) or {"status": "DECLINED", "reason": "NO_ANSWER", "authorizer": None}
     if during:
         with lock:
             tally["tried"] += 1
             tally["ok"] += r["status"] == "APPROVED"
-    return dict(r, **order)
+    return dict(r, **o)
 
 
 def auto():
@@ -46,7 +46,7 @@ def reset(policy):
 def power_on(b):
     cluster.start(b)
     cluster.wait([b])
-    http(b, "/dev/policy", dict(zip(("policy", "quotaPct", "cap"), (state["policy"], *POLICIES[state["policy"]])), customers={}))
+    http(b, "/dev/policy", dict(zip(("policy", "quotaPct", "cap"), (state["policy"], *POLICIES[state["policy"]])), customers={}, keys={}))
     state["power"][b] = "on"
 
 
@@ -70,7 +70,7 @@ def act(path, q):
     if path == "/api/pay":
         return pay(b, q["customer"], int(q["amount"]))
     if path == "/api/direct":
-        return http(b, "/direct/pay", {"pid": "d" + uuid.uuid4().hex[:10], "home": b, "customer": q["customer"], "amount": int(q["amount"])}) or {"status": "DECLINED", "reason": "NO_ANSWER"}
+        return http(b, "/direct/pay", order("d" + uuid.uuid4().hex[:10], b, q["customer"], q["amount"])) or {"status": "DECLINED", "reason": "NO_ANSWER"}
     if path == "/api/kill":
         state["power"][b] = "off"
         cluster.kill(b)
@@ -119,7 +119,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     print("은행 서버를 켜는 중입니다(10~30초)")
     cluster.start_all()
-    reset("LEASE")
+    reset("ESCROW")
     threading.Thread(target=auto, daemon=True).start()
     host = os.environ.get("DEMO_HOST", "127.0.0.1")
     print("준비 끝. http://localhost:9000 을 여세요. 끝낼 때는 Ctrl+C")

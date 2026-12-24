@@ -5,7 +5,7 @@ create table if not exists account (
   held bigint not null default 0 check (held >= 0),   -- 대행 은행에 떼어 준 한도. 고객은 balance - held 만 쓸 수 있다
   version bigint not null default 1,                  -- 바뀔 때마다 1 증가. 늦게 도착한 옛 잔액을 가려낸다
   snap_sent bigint not null default 0,
-  exposed bigint not null default 0,                  -- 대행 은행이 알고 있을 마지막 잔액
+  pubkey text, key_sent boolean not null default false, -- 고객 서명을 확인할 공개키
   min_balance bigint not null                         -- 가장 낮았던 잔액. 초과 지출 측정용
 );
 create table if not exists entry (                    -- 복식부기 분개. 한 pid 안에서 합이 0이어야 한다
@@ -22,9 +22,12 @@ create table if not exists reclaim (                  -- 떼어 준 한도를 �
 create table if not exists grant_out (                -- 떼어 준 한도를 알리는 요청
   id bigserial primary key, customer text not null, amount bigint not null, acked boolean not null default false
 );
+create table if not exists dispute (                  -- 고객 서명이 맞지 않아 반영을 거부한 대행 결과
+  id bigserial primary key, pid text not null, bank text not null, customer text, amount bigint
+);
 -- 아래는 다른 은행 고객을 대신해 줄 때 쓰는 표
 create table if not exists right_in (
-  home text, customer text,
+  home text, customer text, pubkey text,
   remaining bigint not null default 0,                -- 받은 한도 중 남은 금액
   snap_free bigint not null default 0, snap_version bigint not null default 0,
   pending_credit bigint not null default 0 check (pending_credit >= 0), -- 한도 밖에서 승인했고 원 은행이 아직 반영 안 한 금액
@@ -33,6 +36,7 @@ create table if not exists right_in (
 create table if not exists standin (
   pid text primary key, home text, customer text, amount bigint,
   quota bigint not null default 0, credit bigint not null default 0, credit_open boolean not null default false,
+  sig text,                                           -- 고객 서명. 원 은행에 증거로 넘긴다
   state text not null                                 -- NEW, APPROVED, DECLINED, CANCELLED
 );
 create table if not exists advice (                   -- 원 은행에 알려야 할 대행 결과(아웃박스)

@@ -23,8 +23,8 @@ public class HubServer {
     private final Net net;
     private final boolean dev;
 
-    HubServer(DataSource ds, JsonMapper json, @Value("${roaming.banks}") String banks, @Value("${roaming.dev}") boolean dev) {
-        net = new Net("HUB", banks, json);
+    HubServer(DataSource ds, JsonMapper json, @Value("${roaming.banks}") String banks, @Value("${roaming.key-dir}") String keyDir, @Value("${roaming.dev}") boolean dev) {
+        net = new Net("HUB", banks, keyDir, json);
         hub = new HubService(new Db(ds, "hub.sql"), net.banks(), System::currentTimeMillis, 10_000);
         this.dev = dev;
         hub.recover();
@@ -83,6 +83,7 @@ public class HubServer {
             "log", hub.db().sql.sql("select bank, state, at_ms from status_log order by id").query().listOfRows(),
             "open", hub.db().num("select (select count(*) from payment where state in ('HOME','STANDIN','WAIT')) + (select count(*) from cancel_out where not done) + (select count(*) from bank_status where state <> 'UP')"));
     }
-    @PostMapping("/dev/reset") boolean reset(@RequestBody boolean roaming) { devOnly(); hub.reset(roaming, true); return true; }
+    record Mode(boolean roaming, boolean gate) {}
+    @PostMapping("/dev/reset") boolean reset(@RequestBody Mode m) { devOnly(); hub.reset(m.roaming(), m.gate()); return true; }
     private void devOnly() { if (!dev) throw new ResponseStatusException(HttpStatus.NOT_FOUND); }
 }

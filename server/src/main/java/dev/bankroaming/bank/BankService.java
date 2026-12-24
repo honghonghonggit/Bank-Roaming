@@ -5,9 +5,6 @@ import dev.bankroaming.core.Msg.*;
 import dev.bankroaming.core.Policy;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.LongSupplier;
 
 /**
  * 은행 한 곳의 장부 규칙. 메서드 하나가 트랜잭션 하나이고 네트워크 호출은 하지 않는다.
@@ -18,11 +15,9 @@ import java.util.function.LongSupplier;
 public class BankService {
     public final String id;
     private final Db db;
-    private final LongSupplier clock;
     private volatile Policy policy;
 
-    public BankService(String id, Db db, Policy policy, LongSupplier clock) {
-        this.clock = clock;
+    public BankService(String id, Db db, Policy policy) {
         this.id = id;
         this.db = db;
         this.policy = policy;
@@ -31,42 +26,6 @@ public class BankService {
     public Policy policy() { return policy; }
     public void usePolicy(Policy p) { policy = p; }
     public Db db() { return db; }
-
-    // ───────────── 연락 확인 (LEASE 방식) ─────────────
-    //
-    // 원 은행은 대행 은행에 주기적으로 "나 살아 있고, 안 알려 준 결과 있어?"라고 묻는다.
-    //  - 원 은행: 마지막으로 "없다"는 답을 받은 질문을 보낸 뒤 LEASE_MS가 지나면, 대행 은행이 승인을 시작했을 수
-    //    있다고 보고 대행 은행이 쓸 수 있는 몫을 남겨 둔다.
-    //  - 대행 은행: 마지막 질문을 받은 뒤 LEASE_MS가 지나야 한도 밖 승인을 시작한다.
-    // 질문은 받은 시각보다 먼저 보냈으므로 원 은행이 항상 먼저 조심하기 시작한다. 두 서버의 시각이 같을 필요는
-    // 없고, 시간이 흐르는 빠르기만 비슷하면 된다. 값은 메모리에만 둬서 재시작하면 자동으로 "모름"이 된다.
-
-    public static final long LEASE_MS = 1000;
-    private volatile long confirmedAt = Long.MIN_VALUE / 2;
-    private volatile long startedAt = Long.MIN_VALUE / 2;
-    private final Map<String, Long> heardAt = new ConcurrentHashMap<>();
-
-    /** 서버가 다시 켜졌을 때. 꺼지기 직전에 질문을 받았을 수 있으므로 방금 받은 것으로 친다. */
-    public void started() {
-        confirmedAt = Long.MIN_VALUE / 2;
-        heardAt.clear();
-        startedAt = clock.getAsLong();
-    }
-
-    /** 대행 은행 쪽: 원 은행의 질문에 답한다. */
-    public long answerSync(String home) {
-        heardAt.put(home, clock.getAsLong());
-        return pendingAdvices(home);
-    }
-
-    /** 원 은행 쪽: 답을 받았다. */
-    public void syncAnswered(long sentAt, long pending) { if (pending == 0) confirmedAt = Math.max(confirmedAt, sentAt); }
-
-    private boolean unsure() { return policy.usesLease() && clock.getAsLong() - confirmedAt >= LEASE_MS; }
-
-    private boolean homeRecentlyAlive(String home) {
-        return clock.getAsLong() - heardAt.getOrDefault(home, startedAt) <= LEASE_MS;
-    }
 
     // ───────────── 우리 고객의 결제 ─────────────
 
@@ -77,8 +36,12 @@ public class BankService {
     public Reply direct(Order o, boolean lastTry) { return withdraw(o, "DIRECT", "CASH", lastTry); }
 
     private Reply withdraw(Order o, String via, String to, boolean lastTry) {
+        // 상태를 남기기 전에 확인한다. 가짜 요청이 결제 번호를 먼저 차지해 진짜 결제를 막지 못하게 한다.
+        if (!o.home().equals(id) || !o.signedBy(keyOf(o.customer()))) return Reply.no("BAD_SIGNATURE");
         return db.tx(() -> {
             var p = lockPayment(o.pid());
+            // 이미 승인된 번호에 금액만 바꿔 "승인됨"이라는 답을 받아 가지 못하게 한다.
+            if (p.customer != null && (!p.customer.equals(o.customer()) || p.amount != o.amount())) return Reply.no("PID_REUSED");
             switch (p.state) {
                 case "DEBITED": return Reply.ok();
                 case "DECLINED": return Reply.no("INSUFFICIENT");
@@ -89,18 +52,13 @@ public class BankService {
                 default:
             }
             var a = lockAccount(o.customer());
-            if (a == null) {
-                savePayment(o.pid(), o.customer(), o.amount(), 0, via, "DECLINED");
-                return Reply.no("NO_ACCOUNT");
-            }
-            long keep = unsure() ? Math.min(policy.cap(), Math.max(0, a.exposed / 2)) : 0;
-            if (a.balance - a.held - keep >= o.amount()) {
+            if (a.balance - a.held >= o.amount()) {
                 change(o.customer(), -o.amount(), 0);
                 post(o.pid(), via, o.customer(), to, o.amount());
                 savePayment(o.pid(), o.customer(), o.amount(), 0, via, "DEBITED");
                 return Reply.ok();
             }
-            if (a.balance >= o.amount() && a.balance - a.held < o.amount() && !lastTry) {
+            if (a.balance >= o.amount() && !lastTry) {
                 // 돈은 있는데 일부가 대행 한도로 묶여 있다. 모자란 만큼 돌려받는 요청을 남긴다.
                 long want = o.amount() - (a.balance - a.held);
                 db.sql.sql("insert into reclaim(rid, customer, want) values (?,?,?) on conflict do nothing")
@@ -108,7 +66,7 @@ public class BankService {
                 return new Reply("NEED_RECLAIM", null);
             }
             savePayment(o.pid(), o.customer(), o.amount(), 0, via, "DECLINED");
-            return Reply.no(a.balance < o.amount() ? "INSUFFICIENT" : a.balance - a.held >= o.amount() ? "UNSURE" : "TIED");
+            return Reply.no(a.balance < o.amount() ? "INSUFFICIENT" : "TIED");
         });
     }
 
@@ -129,13 +87,16 @@ public class BankService {
 
     private void cancelLocked(PaymentRow p, String pid, String standinBank) {
         switch (p.state) {
+            // 우리가 직접 뺀 돈은 중계 서버의 취소로만 되돌린다. 다른 은행이 취소로 우리 고객에게 돈을 돌려주게 할 수 없다.
             case "DEBITED" -> {
+                if (standinBank != null) return;
                 lockAccount(p.customer);
                 change(p.customer, p.amount, 0);
                 post(pid, "CANCEL", "CLEARING", p.customer, p.amount);
                 setState(pid, "CANCELLED");
             }
             case "STANDIN" -> {
+                if (standinBank != null && !standinBank.equals(p.via)) return;
                 // 대행 은행은 쓴 한도를 되살리므로 우리도 같은 금액을 다시 묶어 둔다.
                 lockAccount(p.customer);
                 change(p.customer, p.amount, p.quota);
@@ -160,6 +121,13 @@ public class BankService {
     }
 
     private AdviceAck applyOne(String from, Advice ad) {
+        // 대행 은행의 말만 믿고 고객 돈을 빼지 않는다. 고객이 서명한 결제일 때만 반영하고, 아니면 분쟁으로 남긴다.
+        boolean genuine = new Order(ad.pid(), id, ad.customer(), ad.amount(), ad.sig()).signedBy(keyOf(ad.customer()));
+        if (!genuine) {
+            db.sql.sql("insert into dispute(pid, bank, customer, amount) values (?,?,?,?)").params(ad.pid(), from, ad.customer(), ad.amount()).update();
+            var a = lockAccount(ad.customer());
+            return new AdviceAck(ad.seq(), ad.customer(), a == null ? 0 : a.balance - a.held, a == null ? 0 : a.version);
+        }
         var p = lockPayment(ad.pid());
         if (ad.kind().equals("CANCEL")) {
             cancelLocked(p, ad.pid(), from);
@@ -197,12 +165,12 @@ public class BankService {
         if (!policy.usesQuota()) return;
         db.sql.sql("""
             with t as (
-              select id, balance * ? / 100 - held as need from account
-              where balance > 0 and balance * ? / 100 - held >= greatest(1000, balance * ? / 1000)
+              select id, least(balance * ? / 100, ?) - held as need from account
+              where balance > 0 and least(balance * ? / 100, ?) - held >= greatest(1000, least(balance * ? / 100, ?) / 10)
               order by id for update),
             u as (update account a set held = held + t.need, version = version + 1 from t where a.id = t.id)
             insert into grant_out(customer, amount) select id, need from t
-            """).params(policy.quotaPct(), policy.quotaPct(), policy.quotaPct()).update();
+            """).params(policy.quotaPct(), policy.maxQuota(), policy.quotaPct(), policy.maxQuota(), policy.quotaPct(), policy.maxQuota()).update();
     }
 
     public GrantBatch openGrants() {
@@ -214,11 +182,29 @@ public class BankService {
         if (!ids.isEmpty()) db.sql.sql("update grant_out set acked = true where id in (:ids)").param("ids", ids).update();
     }
 
+    /** 장애가 나기 전에 고객 공개키를 대행 은행에 넘겨 둔다. 그래야 우리가 꺼져 있어도 고객 서명을 확인할 수 있다. */
+    public KeyBatch openKeys() {
+        return new KeyBatch(id, db.sql.sql("select id, pubkey from account where not key_sent and pubkey is not null order by id limit 2000")
+                .query((r, n) -> new CustomerKey(r.getString(1), r.getString(2))).list());
+    }
+
+    public void ackKeys(List<CustomerKey> sent) {
+        if (!sent.isEmpty()) db.sql.sql("update account set key_sent = true where id in (:ids)").param("ids", sent.stream().map(CustomerKey::customer).toList()).update();
+    }
+
+    public void receiveKeys(KeyBatch b) {
+        db.run(() -> b.items().forEach(k -> db.sql.sql("""
+            insert into right_in(home, customer, pubkey) values (?,?,?)
+            on conflict (home, customer) do update set pubkey = excluded.pubkey where right_in.pubkey is null""").params(b.home(), k.customer(), k.key()).update()));
+    }
+
+    private String keyOf(String customer) {
+        return db.sql.sql("select pubkey from account where id = ?").param(customer).query((r, n) -> java.util.Optional.ofNullable(r.getString(1))).optional().flatMap(x -> x).orElse(null);
+    }
+
     public SnapshotBatch openSnapshots() {
         if (!policy.usesSnapshot()) return new SnapshotBatch(id, List.of());
-        return new SnapshotBatch(id, db.sql.sql("""
-                update account set exposed = balance - held where version > snap_sent
-                returning id, exposed, version""")
+        return new SnapshotBatch(id, db.sql.sql("select id, balance - held, version from account where version > snap_sent order by id limit 2000")
                 .query((r, n) -> new Snapshot(r.getString(1), r.getLong(2), r.getLong(3))).list());
     }
 
@@ -249,6 +235,9 @@ public class BankService {
     // ───────────── 다른 은행 고객을 대신해 주는 쪽 ─────────────
 
     public Reply authorizeStandin(Order o, boolean lastTry) {
+        String key = db.sql.sql("select pubkey from right_in where home = ? and customer = ?").params(o.home(), o.customer())
+                .query((r, n) -> java.util.Optional.ofNullable(r.getString(1))).optional().flatMap(x -> x).orElse(null);
+        if (!o.signedBy(key)) return Reply.no("BAD_SIGNATURE");
         return db.tx(() -> {
             db.sql.sql("insert into standin(pid, state) values (?, 'NEW') on conflict do nothing").param(o.pid()).update();
             String state = db.sql.sql("select state from standin where pid = ? for update").param(o.pid()).query(String.class).single();
@@ -257,31 +246,27 @@ public class BankService {
                 case "DECLINED", "CANCELLED": return Reply.no(state);
                 default:
             }
-            db.sql.sql("insert into right_in(home, customer) values (?,?) on conflict do nothing").params(o.home(), o.customer()).update();
             var r = db.sql.sql("select remaining, snap_free, pending_credit from right_in where home=? and customer=? for update")
                     .params(o.home(), o.customer())
                     .query((x, n) -> new long[]{x.getLong(1), x.getLong(2), x.getLong(3)}).single();
             long quota = policy.usesQuota() ? Math.min(r[0], o.amount()) : 0;
             long credit = o.amount() - quota;
-            if (credit > 0 && policy.usesLease() && homeRecentlyAlive(o.home())) {
-                // 원 은행이 살아 있을 수 있다. 추측하지 말고 물어본다. 물어봐도 답이 없으면 아직은 승인하지 않는다.
-                if (!lastTry) return new Reply("NEED_HOME", null);
-                return declineStandin(o, "HOME_MAYBE_ALIVE");
+            if (credit > 0 && policy.asksHome() && !lastTry) {
+                // 중계 서버와만 끊겼다면 우리는 원 은행에 닿을 수 있다. 한도를 넘는 결제는 추측하지 않고 물어본다.
+                return new Reply("NEED_HOME", null);
             }
             // 한도 밖 승인은 아직 원 은행에 반영되지 않은 금액(pending_credit)까지 합쳐서 센다.
             long allowed = switch (policy.kind()) {
-                case NONE, RESERVED -> 0;
+                case NONE, RESERVED, ESCROW -> 0;
                 case FIXED -> policy.cap() - r[2];
                 case SNAPSHOT -> r[1] - r[2];
                 case HYBRID -> Math.min(policy.cap(), r[1]) - r[2];
-                // 나머지 절반은 연락이 끊긴 원 은행이 직접 출금에 쓴다.
-                case LEASE -> Math.min(policy.cap(), r[1] / 2) - r[2];
             };
             if (credit > 0 && credit > allowed) return declineStandin(o, "STANDIN_LIMIT");
             db.sql.sql("update right_in set remaining = remaining - ?, pending_credit = pending_credit + ? where home=? and customer=?")
                     .params(quota, credit, o.home(), o.customer()).update();
-            db.sql.sql("update standin set home=?, customer=?, amount=?, quota=?, credit=?, credit_open=true, state='APPROVED' where pid=?")
-                    .params(o.home(), o.customer(), o.amount(), quota, credit, o.pid()).update();
+            db.sql.sql("update standin set home=?, customer=?, amount=?, quota=?, credit=?, credit_open=true, sig=?, state='APPROVED' where pid=?")
+                    .params(o.home(), o.customer(), o.amount(), quota, credit, o.sig(), o.pid()).update();
             post(o.pid(), "STANDIN", "DUE_FROM:" + o.home(), "CLEARING", o.amount());
             // 승인과 "알려야 할 목록"을 한 트랜잭션에 넣는다. 승인 직후 죽어도 알림이 사라지지 않는다.
             advise(o.home(), o.pid(), "APPROVE");
@@ -322,9 +307,9 @@ public class BankService {
 
     public AdviceBatch openAdvices(String home) {
         return new AdviceBatch(id, db.sql.sql("""
-                select a.seq, a.pid, a.kind, s.customer, s.amount, s.quota from advice a join standin s using (pid)
+                select a.seq, a.pid, a.kind, s.customer, s.amount, s.quota, s.sig from advice a join standin s using (pid)
                 where a.home = ? and not a.acked order by a.seq limit 200""").param(home)
-                .query((r, n) -> new Advice(r.getLong(1), r.getString(2), r.getString(3), r.getString(4), r.getLong(5), r.getLong(6))).list());
+                .query((r, n) -> new Advice(r.getLong(1), r.getString(2), r.getString(3), r.getString(4), r.getLong(5), r.getLong(6), r.getString(7))).list());
     }
 
     public long pendingAdvices(String home) {
@@ -389,7 +374,7 @@ public class BankService {
     // ───────────── 공통 ─────────────
 
     private record PaymentRow(String state, String customer, long amount, long quota, String via) {}
-    private record AccountRow(long balance, long held, long version, long exposed) {}
+    private record AccountRow(long balance, long held, long version) {}
 
     private PaymentRow lockPayment(String pid) {
         db.sql.sql("insert into payment(pid, state) values (?, 'NEW') on conflict do nothing").param(pid).update();
@@ -398,8 +383,8 @@ public class BankService {
     }
 
     private AccountRow lockAccount(String customer) {
-        return db.sql.sql("select balance, held, version, exposed from account where id = ? for update").param(customer)
-                .query((r, n) -> new AccountRow(r.getLong(1), r.getLong(2), r.getLong(3), r.getLong(4))).optional().orElse(null);
+        return db.sql.sql("select balance, held, version from account where id = ? for update").param(customer)
+                .query((r, n) -> new AccountRow(r.getLong(1), r.getLong(2), r.getLong(3))).optional().orElse(null);
     }
 
     private void change(String customer, long dBalance, long dHeld) {
@@ -423,13 +408,12 @@ public class BankService {
     }
 
     /** 실험과 시연을 시작할 때 장부를 비우고 고객을 만든다. */
-    public void reset(java.util.Map<String, Long> customers, Policy newPolicy) {
+    public void reset(java.util.Map<String, Long> customers, java.util.Map<String, String> keys, Policy newPolicy) {
         policy = newPolicy;
-        started();
         db.run(() -> {
-            db.sql.sql("truncate account, entry, payment, reclaim, grant_out, right_in, standin, advice, grant_in, reclaim_in restart identity").update();
+            db.sql.sql("truncate account, entry, payment, reclaim, grant_out, right_in, standin, advice, grant_in, reclaim_in, dispute restart identity").update();
             customers.forEach((c, b) -> {
-                db.sql.sql("insert into account(id, balance, min_balance) values (?,?,?)").params(c, b, b).update();
+                db.sql.sql("insert into account(id, balance, min_balance, pubkey) values (?,?,?,?)").params(c, b, b, keys.get(c)).update();
                 post("open-" + c, "OPEN", "CASH", c, b);
             });
         });

@@ -28,6 +28,7 @@ final class Checker {
 
         for (var b : World.BANKS) {
             var db = w.bank.get(b).db();
+            if (db.num("select count(*) from dispute") > 0) bad.add("DISPUTE " + b);
             long unbalanced = db.num("select count(*) from (select pid from entry group by pid having sum(amount) <> 0) x");
             if (unbalanced > 0) bad.add("UNBALANCED " + b + " 분개 합이 0이 아닌 결제 " + unbalanced);
             long drift = db.num("select count(*) from account a where balance <> (select coalesce(sum(amount),0) from entry where account = a.id)");
@@ -40,8 +41,8 @@ final class Checker {
                 long low = -r.getLong(3);
                 if (low > 0) {
                     out.overdraft += low; if (r.getString(1).compareTo(b + String.format("%03d", Trial.CUSTOMERS - Trial.ATTACKERS)) >= 0) out.attackLoss += low; out.overdraftCustomers++; out.maxOverdraft = Math.max(out.maxOverdraft, low);
-                    if (policy.kind() == Policy.Kind.RESERVED || policy.kind() == Policy.Kind.NONE) bad.add("OVERDRAFT " + r.getString(1) + " " + low);
-                    if ((policy.kind() == Policy.Kind.HYBRID || policy.usesLease()) && low > policy.cap()) bad.add("OVER_CAP " + r.getString(1) + " " + low);
+                    if (policy.kind() == Policy.Kind.RESERVED || policy.kind() == Policy.Kind.ESCROW || policy.kind() == Policy.Kind.NONE) bad.add("OVERDRAFT " + r.getString(1) + " " + low);
+                    if (policy.kind() == Policy.Kind.HYBRID && low > policy.cap()) bad.add("OVER_CAP " + r.getString(1) + " " + low);
                 }
             });
 

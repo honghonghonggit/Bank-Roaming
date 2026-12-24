@@ -40,18 +40,20 @@ final class World {
     final Map<String, Integer> cut = new HashMap<>();
     private Random net = new Random(0);
     double loss, dup;
+    /** 메시지가 크게 늦는 비율. 순서가 바뀌는 상황을 만든다. */
+    double late = 0.02;
     StringBuilder trace;
 
     World(Map<String, Db> dbs) {
-        for (var b : BANKS) bank.put(b, new BankService(b, dbs.get(b), Policy.of("NONE", 0, 0), () -> now));
+        for (var b : BANKS) bank.put(b, new BankService(b, dbs.get(b), Policy.of("NONE", 0, 0)));
         hub = new HubService(dbs.get(HUB), BANKS, () -> now, 10_000);
     }
 
     void reset(long seed, Policy policy, Map<String, Map<String, Long>> customers, double loss, double dup) {
         queue.clear(); order = 0; now = 0; cut.clear(); nodes.clear();
         nodes.put(HUB, new Node(HUB));
-        for (var b : BANKS) { nodes.put(b, new Node(b)); bank.get(b).reset(customers.get(b), policy); }
-        hub.reset(policy.kind() != Policy.Kind.NONE, policy.safety().catchUpGate());
+        for (var b : BANKS) { nodes.put(b, new Node(b)); bank.get(b).reset(customers.get(b), Trial.publicKeys(customers.get(b).keySet()), policy); }
+        hub.reset(policy.kind() != Policy.Kind.NONE, policy.needsGate() && policy.safety().catchUpGate());
         net = new Random(seed * 31 + 7);
         this.loss = loss; this.dup = dup;
         for (var b : BANKS) startBankLoops(b);
@@ -79,7 +81,7 @@ final class World {
 
     private void deliver(String from, String to, Runnable r) {
         boolean lost = net.nextDouble() < loss;
-        long ms = 2 + net.nextInt(15) + (net.nextInt(50) == 0 ? net.nextInt(1500) : 0);
+        long ms = 2 + net.nextInt(15) + (net.nextDouble() < late ? net.nextInt(late > 0.1 ? 4000 : 1500) : 0);
         if (nodes.get(from).slow || nodes.get(to).slow) ms += 200 + net.nextInt(900);
         if (lost || !open(from, to)) return;
         at(now + ms, () -> { if (open(from, to) && nodes.get(to).up) r.run(); });
@@ -113,7 +115,7 @@ final class World {
         var x = nodes.get(n);
         if (x.up) return;
         x.up = true; log(n + " 켜짐");
-        if (n.equals(HUB)) { hub.recover(); startHubLoops(); } else { bank.get(n).started(); startBankLoops(n); }
+        if (n.equals(HUB)) { hub.recover(); startHubLoops(); } else startBankLoops(n);
     }
 
     // ── 은행 동작 (BankServer와 같은 순서) ──
@@ -124,15 +126,14 @@ final class World {
             var batch = s.openAdvices(h);
             if (!batch.items().isEmpty()) this.<List<AdviceAck>>ask(b, h, 1000, () -> bank.get(h).applyAdvices(batch), a -> { if (a != null) s.ackAdvices(h, a); });
         } });
-        if (s.policy().usesLease()) every(b, 300, () -> {
-            long sent = now;
-            this.<Long>ask(b, peer, 1000, () -> bank.get(peer).answerSync(b), n -> { if (n != null) s.syncAnswered(sent, n); });
-        });
         every(b, 1000, () -> {
             s.refill();
             var g = s.openGrants();
             if (!g.items().isEmpty()) this.<Boolean>ask(b, peer, 1000, () -> { bank.get(peer).receiveGrants(g); return true; },
                     ok -> { if (ok != null) s.ackGrants(g.items().stream().map(Grant::id).toList()); });
+            var ks = s.openKeys();
+            if (!ks.items().isEmpty()) this.<Boolean>ask(b, peer, 1000, () -> { bank.get(peer).receiveKeys(ks); return true; },
+                    ok -> { if (ok != null) s.ackKeys(ks.items()); });
             var sn = s.openSnapshots();
             if (!sn.items().isEmpty()) this.<Boolean>ask(b, peer, 1000, () -> { bank.get(peer).receiveSnapshots(sn); return true; },
                     ok -> { if (ok != null) s.ackSnapshots(sn.items()); });

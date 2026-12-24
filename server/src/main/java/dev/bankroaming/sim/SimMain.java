@@ -15,6 +15,8 @@ import org.springframework.jdbc.datasource.SingleConnectionDataSource;
  * replay는 시드 하나를 자세한 기록과 함께 다시 돌린다.
  */
 public final class SimMain {
+    private static String only = "";
+
     private record Job(String label, long seed, Policy policy) {}
 
     public static void main(String[] args) throws Exception {
@@ -25,10 +27,12 @@ public final class SimMain {
         long from = Long.parseLong(range[0]), to = Long.parseLong(range[range.length - 1]);
         int workers = Integer.parseInt(opt.getOrDefault("workers", "4"));
 
+        if (opt.containsKey("only")) only = opt.get("only");
+
         if (mode.equals("replay")) {
             var w = world(0);
             w.trace = new StringBuilder();
-            var t = new Trial(from, opt.containsKey("attack"));
+            var t = new Trial(from, opt.getOrDefault("kind", "random"));
             t.faults.forEach(f -> System.out.println(f));
             var r = t.run(w, policy(opt.getOrDefault("policy", "HYBRID"), opt));
             System.out.print(w.trace);
@@ -37,7 +41,7 @@ public final class SimMain {
         }
 
         var jobs = new ArrayList<Job>();
-        for (long s = from; s <= to; s++) for (var e : plan(mode).entrySet()) jobs.add(new Job(e.getKey(), s, e.getValue()));
+        for (long s = from; s <= to; s++) for (var e : plan(mode).entrySet()) if (e.getKey().startsWith(only)) jobs.add(new Job(e.getKey(), s, e.getValue()));
         var next = new AtomicInteger();
         var results = new Trial.Result[jobs.size()];
         long start = System.currentTimeMillis();
@@ -49,7 +53,7 @@ public final class SimMain {
                     var w = world(id);
                     for (int j; (j = next.getAndIncrement()) < jobs.size(); ) {
                         var job = jobs.get(j);
-                        try { results[j] = new Trial(job.seed, mode.equals("attack")).run(w, job.policy); }
+                        try { results[j] = new Trial(job.seed, kindOf(mode)).run(w, job.policy); }
                         catch (RuntimeException e) { throw new IllegalStateException(job.toString(), e); }
                         if ((j + 1) % 500 == 0) System.out.printf("%d/%d (%ds)%n", j + 1, jobs.size(), (System.currentTimeMillis() - start) / 1000);
                     }
@@ -82,34 +86,48 @@ public final class SimMain {
         bad.forEach((k, v) -> System.out.println(k + " 위반 " + v.size() + "회, 예: " + v.subList(0, Math.min(4, v.size()))));
     }
 
+    private static String kindOf(String mode) { return List.of("attack", "gap", "reorder", "relink").contains(mode) ? mode : "random"; }
+
     private static Policy policy(String kind, Map<String, String> o) {
         var s = o.getOrDefault("off", "");
-        return Policy.of(kind, Integer.parseInt(o.getOrDefault("pct", kind.equals("RESERVED") ? "30" : "15")), Long.parseLong(o.getOrDefault("cap", "50000")))
+        return Policy.of(kind, Integer.parseInt(o.getOrDefault("pct", kind.equals("RESERVED") ? "30" : kind.equals("ESCROW") ? "50" : "15")), Long.parseLong(o.getOrDefault("cap", kind.equals("ESCROW") ? "100000" : "50000")))
                 .with(new Safety(!s.equals("match"), !s.equals("tombstone"), !s.equals("gate"), !s.equals("version")));
     }
 
     private static Map<String, Policy> plan(String mode) {
         var m = new LinkedHashMap<String, Policy>();
         switch (mode) {
-            case "main", "attack" -> {
+            case "main", "attack", "gap" -> {
                 m.put("NONE", Policy.of("NONE", 0, 0));
                 m.put("FIXED", Policy.of("FIXED", 0, 50_000));
                 m.put("RESERVED", Policy.of("RESERVED", 30, 0));
                 m.put("SNAPSHOT", Policy.of("SNAPSHOT", 0, 0));
                 m.put("HYBRID", Policy.of("HYBRID", 15, 50_000));
-                m.put("LEASE", Policy.of("LEASE", 15, 50_000));
+                m.put("ESCROW", Policy.of("ESCROW", 50, 100_000));
             }
             case "sweep" -> {
                 for (int q : new int[]{10, 20, 30, 50, 70}) m.put("RESERVED-" + q, Policy.of("RESERVED", q, 0));
                 for (int q : new int[]{0, 10, 20, 30}) for (long c : new long[]{20_000, 50_000, 100_000}) {
                     m.put("HYBRID-" + q + "-" + c / 1000, Policy.of("HYBRID", q, c));
-                    m.put("LEASE-" + q + "-" + c / 1000, Policy.of("LEASE", q, c));
                 }
+                for (int q : new int[]{30, 50, 70}) for (long c : new long[]{50_000, 100_000, 200_000, 0}) m.put("ESCROW-" + q + "-" + c / 1000, Policy.of("ESCROW", q, c));
                 for (long c : new long[]{20_000, 50_000, 100_000}) m.put("FIXED-" + c / 1000, Policy.of("FIXED", 0, c));
                 m.put("SNAPSHOT", Policy.of("SNAPSHOT", 0, 0));
             }
+            case "reorder" -> {
+                for (var k : new String[]{"SNAPSHOT", "HYBRID"}) {
+                    m.put(k + "/전부 켬", policy(k, Map.of()));
+                    m.put(k + "/잔액 번호 확인 끔", policy(k, Map.of("off", "version")));
+                }
+            }
+            case "relink" -> {
+                for (var k : new String[]{"RESERVED", "SNAPSHOT", "HYBRID", "ESCROW"}) {
+                    m.put(k + "/전부 켬", policy(k, Map.of()));
+                    m.put(k + "/반영 후 재개 끔", policy(k, Map.of("off", "gate")));
+                }
+            }
             case "ablation" -> {
-                for (var k : new String[]{"RESERVED", "SNAPSHOT", "HYBRID", "LEASE"}) {
+                for (var k : new String[]{"RESERVED", "SNAPSHOT", "HYBRID", "ESCROW"}) {
                     var p = policy(k, Map.of());
                     m.put(k + "/전부 켬", p);
                     m.put(k + "/짝 맞추기 끔", p.with(new Safety(false, true, true, true)));

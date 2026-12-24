@@ -2,6 +2,7 @@ package dev.bankroaming.sim;
 
 import dev.bankroaming.core.Msg.*;
 import dev.bankroaming.core.Policy;
+import dev.bankroaming.core.Sign;
 import dev.bankroaming.hub.HubService.*;
 import java.util.*;
 
@@ -30,11 +31,19 @@ final class Trial {
     final List<Pay> pays = new ArrayList<>();
     final List<Fault> faults = new ArrayList<>();
 
+    /**
+     * 실험 종류. random: 무작위 장애, attack: 이중 사용 공격, gap: 은행이 꺼지기 직전에 전액 출금,
+     * reorder: 메시지 순서가 심하게 바뀌는 중에 gap, relink: 은행은 켜졌는데 대행 은행과는 아직 끊겨 있을 때 또 결제
+     */
+    final String scenario;
     final boolean attack;
+    static final long[] GAPS = {200, 500, 1000, 2000, 5000};
+    private long gapMs() { return scenario.equals("reorder") ? 5000 : GAPS[(int) (seed % GAPS.length)]; }
 
-    Trial(long seed, boolean attack) {
+    Trial(long seed, String scenario) {
         this.seed = seed;
-        this.attack = attack;
+        this.scenario = scenario;
+        this.attack = !scenario.equals("random");
         var r = new Random(seed);
         for (var b : World.BANKS) {
             var m = new LinkedHashMap<String, Long>();
@@ -63,7 +72,9 @@ final class Trial {
         if (attack) {
             for (int i = 0; i < 3; i++) {
                 long at = 15_000 + i * 35_000L + r.nextInt(5000);
-                faults.add(new Fault(at, at + 20_000, ATTACK_TYPES[(int) (seed % 3)], World.BANKS.get(i)));
+                String type = scenario.equals("attack") ? ATTACK_TYPES[(int) (seed % 3)] : "CRASH";
+                faults.add(new Fault(at, at + 20_000, type, World.BANKS.get(i)));
+                if (scenario.equals("relink")) faults.add(new Fault(at, at + 26_000, "CUT_PEER", World.BANKS.get(i)));
             }
             return;
         }
@@ -89,18 +100,20 @@ final class Trial {
             case "CRASH" -> { if (on) { down[0]++; w.crash(f.node); } else if (--down[0] == 0) w.restart(f.node); }
             case "CUT_HUB" -> w.cutLink(f.node, World.HUB, on);
             case "ISOLATE" -> { w.cutLink(f.node, World.HUB, on); for (var b : World.BANKS) if (!b.equals(f.node)) w.cutLink(f.node, b, on); }
+            case "CUT_PEER" -> w.cutLink(f.node, w.hub.standinOf(f.node), on);
             case "SLOW" -> w.nodes.get(f.node).slow = on;
             default -> throw new IllegalStateException();
         }
     }
 
     private boolean outage(String bank, long t) {
-        return faults.stream().anyMatch(f -> f.node.equals(bank) && !f.type.equals("SLOW") && f.at <= t && t < f.until);
+        return faults.stream().anyMatch(f -> f.node.equals(bank) && !f.type.equals("SLOW") && !f.type.equals("CUT_PEER") && f.at <= t && t < f.until);
     }
 
     Result run(World w, Policy policy) {
         var out = new Result();
         out.seed = seed; out.policy = policy.kind().name(); out.quotaPct = policy.quotaPct(); out.cap = policy.cap();
+        w.late = scenario.equals("reorder") ? 0.3 : 0.02;
         w.reset(seed, policy, customers, 0.01, 0.02);
 
         // 실제로 있어야 할 잔액. 은행 장부와 따로 계산해서 비교한다.
@@ -124,7 +137,7 @@ final class Trial {
         };
 
         for (var p : pays) {
-            var o = new Order(p.pid, p.home, p.customer, p.amount);
+            var o = signed(p.pid, p.home, p.customer, p.amount);
             if (p.kind == 2) {
                 w.at(p.at, () -> { if (w.nodes.get(p.home).up) { w.bank.get(p.home).deposit(p.pid, p.customer, p.amount); truth.merge(p.customer, p.amount, Long::sum); } });
             } else if (p.kind == 1) {
@@ -170,26 +183,43 @@ final class Trial {
      */
     private void addAttacks(World w, Result out, Map<String, Long> truth, Map<String, String> answers) {
         var r = new Random(seed * 17 + 3);
-        out.attackType = faults.get(0).type;
-        for (var f : faults) for (int i = CUSTOMERS - ATTACKERS; i < CUSTOMERS; i++) {
+        out.attackType = switch (scenario) { case "attack" -> faults.get(0).type; case "gap" -> String.valueOf(gapMs()); default -> scenario; };
+        for (var f : faults) if (!f.type.equals("CUT_PEER")) for (int i = CUSTOMERS - ATTACKERS; i < CUSTOMERS; i++) {
             String c = f.node + String.format("%03d", i);
             boolean crash = f.type.equals("CRASH");
+            boolean before = scenario.equals("gap") || scenario.equals("reorder");
             long at = f.at + 3000 + r.nextInt(2000);
             long[] all = new long[1];
-            w.at(at, () -> { all[0] = truth.get(c); out.attackBalance += all[0]; });
+            w.at(before ? f.at - (scenario.equals("reorder") ? 10_000 : gapMs()) - 20 : at, () -> { all[0] = truth.get(c); out.attackBalance += all[0]; });
             for (int k = 0; k < 5; k++) {
                 String pid = "x" + c + "-" + k;
-                w.at(at + r.nextInt(400), () -> w.pay(new Order(pid, f.node, c, all[0] / 5), s -> {
+                w.at(at + r.nextInt(400), () -> w.pay(signed(pid, f.node, c, all[0] / 5), s -> {
                     if (answers.putIfAbsent(pid, s.status()) == null && s.status().equals("APPROVED")) truth.merge(c, -(all[0] / 5), Long::sum);
                 }));
             }
             for (int k = 0; k < 5; k++) {
                 String pid = "y" + c + "-" + k;
-                w.at((crash ? f.until + 20 : at) + k * 150L + r.nextInt(50), () -> w.debitAt(f.node, new Order(pid, f.node, c, all[0] / 5), true, s -> {
+                long when = scenario.equals("reorder") ? f.at - 10_000 + k * 1000L : before ? f.at - gapMs() + k * 5L : scenario.equals("relink") ? f.until + 1500 + k * 500L : (crash ? f.until + 20 : at) + k * 150L + r.nextInt(50);
+                if (scenario.equals("relink")) {
+                    w.at(when, () -> w.pay(signed(pid, f.node, c, all[0] / 5), s -> {
+                        if (answers.putIfAbsent(pid, s.status()) == null && s.status().equals("APPROVED")) truth.merge(c, -(all[0] / 5), Long::sum);
+                    }));
+                } else w.at(when, () -> w.debitAt(f.node, signed(pid, f.node, c, all[0] / 5), true, s -> {
                     if (s.status().equals("APPROVED")) truth.merge(c, -(all[0] / 5), Long::sum);
                 }));
             }
         }
+    }
+
+    private static final Map<String, java.security.KeyPair> KEYS = new java.util.concurrent.ConcurrentHashMap<>();
+    static java.security.KeyPair key(String customer) { return KEYS.computeIfAbsent(customer, c -> Sign.newKey()); }
+    static Map<String, String> publicKeys(Collection<String> customers) {
+        var m = new HashMap<String, String>();
+        customers.forEach(c -> m.put(c, Sign.text(key(c).getPublic())));
+        return m;
+    }
+    static Order signed(String pid, String home, String customer, long amount) {
+        return new Order(pid, home, customer, amount, Sign.sign(key(customer).getPrivate(), Order.text(pid, home, customer, amount)));
     }
 
     private void settle(World w, Result out, Pay p, Step s, boolean inOutage, Map<String, Long> truth, Map<String, String> answers, Set<String> counted) {
