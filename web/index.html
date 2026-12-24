@@ -2,75 +2,171 @@
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>은행 재난 로밍</title>
 <style>
-:root{--ink:#14213a;--sub:#5d6b84;--line:#d5dce8;--bg:#eef2f7;--card:#fff;--ok:#0b7a55;--roam:#b4530a;--bad:#b3261e;--blue:#1f4fd1}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Pretendard,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR","Noto Sans CJK KR",sans-serif;font-variant-numeric:tabular-nums}
-main{max-width:1240px;margin:0 auto;padding:22px 20px 40px}
-header{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;justify-content:space-between;margin-bottom:16px}
-h1{font-size:23px;margin:0;letter-spacing:-.02em}h2{font-size:15px;margin:0}
-button,select{font:inherit;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:8px;padding:8px 13px;cursor:pointer}
-button:hover:not(:disabled){border-color:var(--ink)}button:focus-visible,select:focus-visible{outline:3px solid #9db7ff}button:disabled{opacity:.45;cursor:default}
-.primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}.danger{background:var(--bad);border-color:var(--bad);color:#fff;font-weight:600}
-.tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.tools label{color:var(--sub)}
-.say{background:var(--ink);color:#fff;border-radius:12px;padding:15px 20px;font-size:18px;font-weight:600;margin-bottom:14px;min-height:58px}
-.say.roam{background:var(--roam)}
-.grid{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:14px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
-svg{display:block;width:100%;height:150px}.wire{stroke:#a9b6cb;stroke-width:3;fill:none}.wire.dead{stroke:var(--bad);stroke-dasharray:5 8}.wire.roam{stroke:var(--roam);stroke-width:5}
-.banks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
-.bank{border:2px solid var(--line);border-radius:12px;padding:14px;background:#fff}
-.bank.off{background:#f1e4e3;border-color:var(--bad)}.bank.cut{border-color:var(--bad);border-style:dashed}.bank.helping{border-color:var(--roam)}
-.name{display:flex;justify-content:space-between;align-items:baseline;gap:6px}.name b{font-size:19px}.st{font-size:13px;font-weight:700;color:var(--ok)}.off .st,.cut .st{color:var(--bad)}.st.w{color:var(--roam)}
-.num{display:flex;justify-content:space-between;color:var(--sub);font-size:14px;margin-top:4px}.num b{color:var(--ink)}
-.bank .tools{margin-top:12px}.bank button{flex:1;padding:8px 4px}
-.facts{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:14px}.facts b{display:block;font-size:26px;letter-spacing:-.02em}.facts span{color:var(--sub);font-size:14px}
-.gap b{color:var(--roam)}.gap.zero b{color:var(--ok)}
-.pay{display:grid;gap:9px}.pay select{width:100%}.res{min-height:46px;font-weight:600}.res.y{color:var(--ok)}.res.n{color:var(--bad)}
-.feed{margin-top:14px;padding-bottom:6px}.feed ol{list-style:none;margin:8px 0 0;padding:0;height:236px;overflow:auto}.feed li{display:grid;grid-template-columns:46px 1fr auto;gap:8px;padding:6px 0;border-top:1px solid #edf0f5;font-size:14px}.feed li>:last-child{font-weight:600}
-.y{color:var(--ok)}.r{color:var(--roam)}.n{color:var(--bad)}
-@media(max-width:900px){.grid{grid-template-columns:1fr}}@media(max-width:620px){.banks,.facts{grid-template-columns:1fr}svg{display:none}}
-</style></head><body><main>
-<header><h1>은행 재난 로밍</h1><div class="tools"><label for="policy">승인 방식</label><select id="policy">
-<option value="ESCROW">예약 개선판</option><option value="RESERVED">예약 한도</option><option value="HYBRID">혼합</option><option value="SNAPSHOT">마지막 잔액</option><option value="NONE">대행 없음</option></select>
-<button id="reset">처음부터</button><button id="auto" class="primary">자동 결제 시작</button></div></header>
-<div class="say" id="say" role="status">서버 상태를 확인하고 있습니다.</div>
-<div class="grid"><div>
-<section class="card"><svg viewBox="0 0 900 150" aria-hidden="true"><path id="wA" class="wire" d="M450 56 C450 110 150 90 150 150"/><path id="wB" class="wire" d="M450 56 V150"/><path id="wC" class="wire" d="M450 56 C450 110 750 90 750 150"/><g id="dots"></g><rect x="345" y="6" width="210" height="50" rx="10" fill="#14213a"/><text x="450" y="37" text-anchor="middle" fill="#fff" font-size="17" font-weight="700">중계 서버</text></svg>
-<div class="banks" id="banks"></div></section>
-<section class="card facts"><div><b id="f1">-</b><span>장애 중 결제 승인</span></div><div class="gap zero" id="gap"><b id="f2">0원</b><span>은행끼리 장부 차이</span></div><div><b id="f3">0원</b><span>대행 한도로 묶인 돈</span></div></section>
-<section class="card feed"><h2>최근 결제</h2><ol id="feed"></ol></section>
-</div><aside><section class="card pay"><h2>직접 결제해 보기</h2><select id="who" aria-label="고객"></select><select id="amt" aria-label="금액"><option value="4500">커피 4,500원</option><option value="28000">저녁 식사 28,000원</option><option value="60000">장보기 60,000원</option><option value="250000">가전제품 250,000원</option></select><button id="pay" class="primary">가게에서 결제</button><button id="atm">같은 은행 창구에서 출금</button><div class="res" id="res" role="status"></div></section>
-</aside></div>
-</main><script>
-const $=i=>document.getElementById(i),won=n=>Number(n).toLocaleString('ko-KR')+'원',next={A:'B',B:'C',C:'A'};
-const why={INSUFFICIENT:'잔액 부족',STANDIN_LIMIT:'대행 한도 초과',HOME_TIMEOUT:'은행 응답 없음',STANDIN_TIMEOUT:'대행 은행 응답 없음',TIED:'한도로 묶인 돈',CUTOVER_WAIT:'복구 전환 중',BAD_SIGNATURE:'서명 불일치',PID_REUSED:'이미 쓴 결제 번호',NO_ANSWER:'은행이 꺼져 있음'};
+@font-face{font-family:Pretendard;font-weight:500;src:url(/fonts/Pretendard-Medium.subset.woff2) format("woff2")}
+@font-face{font-family:Pretendard;font-weight:800;src:url(/fonts/Pretendard-ExtraBold.subset.woff2) format("woff2")}
+@font-face{font-family:DoHyeon;src:url(/fonts/DoHyeon.woff2) format("woff2")}
+:root{--ink:#12203a;--a:#3b6ff5;--b:#ff8a3d;--c:#2fa97c;--bad:#c62f26;--good:#0a7a50;--line:#d6deea;
+ --sky:#bfe5fb;--ground:#e9f3ec;--fg:#12203a;--soft:#38507a;--act:#12203a;--actfg:#fff;--panel:#ffffff;--road:#12203a}
+body.night{--sky:#18244a;--ground:#101a38;--fg:#fff;--soft:#c3cfec;--act:#ffd24a;--actfg:#12203a;--road:#6478ad}
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:var(--ink);font:500 16px/1.55 Pretendard,"Malgun Gothic","Apple SD Gothic Neo",sans-serif;font-variant-numeric:tabular-nums;word-break:keep-all}
+b,strong,h2,h3{font-weight:800}h1,h2,h3,p,ol,ul{margin:0;padding:0}ol,ul{list-style:none}
+button,select{font:inherit;color:inherit;cursor:pointer}button:disabled,select:disabled{cursor:default}
+:focus-visible{outline:3px solid #ff8a3d;outline-offset:2px}
+.wrap{max-width:1200px;margin:0 auto;padding:0 28px}
+.hero{background:var(--sky);color:var(--fg);transition:background .7s,color .4s}
+.hero .wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.12fr);gap:20px 44px;align-items:center;padding-top:30px;padding-bottom:30px;min-height:min(780px,100vh)}
+.brand{font-weight:800;font-size:15px;color:var(--soft)}
+h1{font:400 50px/1.16 DoHyeon,Pretendard,sans-serif;margin:6px 0 12px;min-height:2.32em}
+.sub{font-size:18px;line-height:1.55;color:var(--soft);min-height:3.1em;max-width:30em}
+.steps{margin:20px 0 22px;display:grid;gap:9px}
+.steps button{display:grid;grid-template-columns:34px 1fr auto;gap:13px;align-items:center;width:100%;min-height:60px;padding:9px 18px 9px 13px;text-align:left;font-size:19px;font-weight:800;border:2px solid var(--fg);border-radius:14px;background:transparent;color:var(--fg)}
+.steps i{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;border:2px solid currentColor;font-style:normal;font-size:17px}
+.steps small{font-size:15px;font-weight:500;text-align:right}
+.steps .now{background:var(--act);border-color:var(--act);color:var(--actfg)}
+.steps .now i{background:var(--actfg);border-color:var(--actfg);color:var(--act)}
+.steps .now:hover{filter:brightness(1.12)}
+.steps .done i{background:var(--good);border-color:var(--good);color:#fff}
+.steps button:disabled:not(.done):not(.now){opacity:.5}
+.books{background:var(--panel);color:var(--ink);border-radius:16px;padding:15px 18px 16px}
+.books .two{display:grid;grid-template-columns:1fr 40px 1fr;align-items:center;gap:8px}
+.books span{display:block;font-size:14px;color:#50617f}.books .two b{font-size:23px;letter-spacing:-.02em}
+#eq{display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background:#e8edf5;font-size:22px;font-weight:800}
+.books.diff #eq{background:var(--bad);color:#fff}.books.same #eq{background:var(--good);color:#fff}
+.books p{margin-top:9px;padding-top:9px;border-top:1px solid var(--line);font-size:15px;font-weight:800}.books.diff p{color:var(--bad)}.books.same p{color:var(--good)}
+.scene{display:block;width:100%;height:auto;overflow:visible}
+.scene text{font-family:Pretendard,sans-serif;fill:var(--fg);font-weight:800;transition:fill .4s}
+.scene .sign{font:400 30px DoHyeon,Pretendard;fill:#fff}
+.road{stroke:var(--road);stroke-width:14;fill:none;stroke-linecap:round;transition:stroke .5s}
+.road.cutoff{stroke:#ff6a5c;stroke-dasharray:2 22;stroke-width:10}.road.busy{stroke:var(--b);stroke-width:18}
+.wall{transition:fill .5s}.win{fill:#fff3b8;transition:fill .5s}.dead .wall{fill:#4a5470}.dead .win{fill:#262f4b}.dead .roof{fill:#39425e}
+.board{display:none}.dead .board{display:inline}.boot .win{animation:bl .7s infinite alternate}@keyframes bl{from{fill:#262f4b}to{fill:#fff3b8}}
+.pill rect{fill:#fff}.scene .pill text{fill:var(--good);font-size:19px}.pill.bad rect{fill:var(--bad)}.scene .pill.bad text{fill:#fff}.pill.help rect{fill:#ffd24a}.scene .pill.help text{fill:var(--ink)}
+.say rect,.say path{fill:#fff}.scene .say text{fill:var(--ink);font-size:19px}.scene .say .l2{font-size:17px;fill:var(--good)}.scene .say.no .l2{fill:var(--bad)}
+.part{padding:52px 0;border-top:1px solid var(--line)}.part h2{font-size:28px;line-height:1.35;letter-spacing:-.02em}.part .lead{margin:8px 0 22px;color:#465876;font-size:17px;max-width:46em}
+.ways{display:grid;border-top:2px solid var(--ink)}
+.ways label{display:grid;grid-template-columns:26px 150px 1fr 1fr;gap:16px;align-items:center;padding:14px 10px;border-bottom:1px solid var(--line);cursor:pointer}
+.ways label:has(:checked){background:#fff4cf}.ways input{width:20px;height:20px;margin:0;accent-color:var(--ink)}.ways b{font-size:18px}.ways span{color:#465876;font-size:16px}
+.btn{border:2px solid var(--ink);background:#fff;border-radius:12px;padding:10px 18px;font-weight:800}.btn.fill{background:var(--ink);color:#fff}.btn:disabled{opacity:.42}.btn:hover:not(:disabled){background:#e9effa}.btn.fill:hover:not(:disabled){background:#28406e}
+.attack{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:36px;margin-top:34px;align-items:start}.attack h3{font-size:21px}.attack p{margin:8px 0 16px;color:#465876}
+#alog{counter-reset:n;min-height:196px;border-left:3px solid var(--ink);padding-left:20px}#alog li{padding:6px 0}#alog li.end{font-size:21px;font-weight:800;margin-top:6px}#alog .bad{color:var(--bad)}#alog .good{color:var(--good)}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:44px}.lab h3{font-size:19px;margin-bottom:12px}
+.row{display:flex;gap:9px;flex-wrap:wrap;align-items:center;padding:11px 0;border-top:1px solid var(--line)}.row b{width:66px;font-size:18px}.row em{font-style:normal;flex:1;min-width:120px;color:#465876}
+.row .btn{padding:7px 13px;font-size:15px}select{border:2px solid var(--line);border-radius:12px;background:#fff;padding:9px 12px}
+#res{min-height:1.6em;font-weight:800;margin-top:6px}.y{color:var(--good)}.r{color:#a84a00}.n{color:var(--bad)}
+#feed{height:372px;overflow:auto;border-top:1px solid var(--line)}#feed li{display:grid;grid-template-columns:1fr 110px 170px;gap:10px;padding:9px 4px;border-bottom:1px solid #edf1f6}#feed li>*{text-align:right}#feed li>:first-child{text-align:left}#feed .none{display:block;color:#465876}
+@media(max-width:980px){.hero .wrap,.attack,.lab{grid-template-columns:minmax(0,1fr)}h1{font-size:38px;min-height:0}.sub{min-height:0}.ways label{grid-template-columns:26px 1fr}.ways span{grid-column:2}.wrap{padding-left:18px;padding-right:18px}}
+@media(max-width:480px){.steps button{font-size:17px;padding-right:12px}.steps small{font-size:13px}.books .two b{font-size:18px}h1{font-size:33px}#feed li{grid-template-columns:1fr 86px 128px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style></head><body>
+<section class="hero"><div class="wrap">
+<div>
+ <div class="brand">은행 재난 로밍</div>
+ <h1 id="title" role="status">은행이 멈추면,<br>내 카드도 멈출까요?</h1>
+ <p class="sub" id="sub"></p>
+ <ol class="steps">
+  <li><button id="s1"><i>1</i><span>A은행 멈추기</span><small></small></button></li>
+  <li><button id="s2"><i>2</i><span>커피 사기</span><small></small></button></li>
+  <li><button id="s3"><i>3</i><span>A은행 다시 켜기</span><small></small></button></li>
+ </ol>
+ <div class="books" id="books"><div class="two"><div><span id="n1"></span><b id="v1">0원</b></div><div id="eq">=</div><div><span id="n2"></span><b id="v2">0원</b></div></div><p id="verdict"></p></div>
+</div>
+<svg class="scene" viewBox="0 0 640 640" role="img" aria-label="카페의 결제가 중계 서버를 거쳐 세 은행으로 가는 그림">
+ <rect x="-20" y="262" width="680" height="378" rx="28" style="fill:var(--ground);transition:fill .7s"/>
+ <path id="rA" class="road" d="M320 372 H140 Q110 372 110 342 V262"/><path id="rB" class="road" d="M320 372 V262"/><path id="rC" class="road" d="M320 372 H500 Q530 372 530 342 V262"/><path id="rS" class="road" d="M320 520 V390"/>
+ <g id="dots"></g><g id="builds"></g>
+ <rect x="236" y="342" width="168" height="62" rx="14" fill="#fff" stroke="#12203a" stroke-width="4"/><text x="320" y="381" text-anchor="middle" font-size="22" style="fill:#12203a">중계 서버</text>
+ <g stroke="#12203a" stroke-width="4" stroke-linejoin="round"><rect x="250" y="520" width="140" height="100" fill="#fff"/><rect x="268" y="560" width="50" height="38" fill="#bfe5fb"/><rect x="334" y="556" width="38" height="64" fill="#8a5a3b"/><path d="M238 522 L252 486 H388 L402 522 Z" fill="#fff"/><path d="M271 522 L280 486 H307 L303 522 Z M337 522 L333 486 H360 L369 522 Z" fill="#e2574c"/><path d="M238 522 q16 20 33 0 q16 20 32 0 q17 20 34 0 q16 20 32 0 q17 20 33 0" fill="#fff"/></g>
+ <g><circle cx="190" cy="540" r="19" fill="#ffd9b8" stroke="#12203a" stroke-width="4"/><path d="M171 538 q2 -24 24 -22 q18 2 14 20 q-14 -4 -20 -10 q-6 10 -18 12z" fill="#12203a"/><path d="M160 620 v-26 q0 -30 30 -30 q30 0 30 30 v26z" fill="#3b6ff5" stroke="#12203a" stroke-width="4"/><rect x="212" y="576" width="30" height="20" rx="4" fill="#ffd24a" stroke="#12203a" stroke-width="3.5"/></g>
+ <text x="145" y="582" text-anchor="end" font-size="19">나</text><text x="145" y="606" text-anchor="end" font-size="17">A은행 고객</text>
+ <g class="say" id="bub" style="display:none"><path d="M404 566 l22 -14 v28z"/><rect x="420" y="526" width="226" height="80" rx="14"/><text id="t1" x="533" y="559" text-anchor="middle"></text><text id="t2" class="l2" x="533" y="588" text-anchor="middle"></text></g>
+</svg>
+</div></section>
+
+<section class="part"><div class="wrap">
+ <h2>B은행은 지금 내 잔액을 모릅니다. 얼마까지 대신 내줄까요?</h2>
+ <p class="lead">많이 내주면 은행이 손해를 볼 수 있고, 적게 내주면 결제가 막힙니다. 방식을 고르면 처음부터 다시 시작합니다.</p>
+ <div class="ways" id="ways" role="radiogroup" aria-label="대신 내주는 방식"></div>
+ <div class="attack"><div><h3>같은 돈을 두 번 쓰는 사람이 있다면?</h3><p>A은행의 연결만 끊습니다. 창구는 열려 있어 돈을 찾을 수 있습니다. 통장의 30만 원 중 20만 원을 창구에서 찾은 뒤, 가게에서 또 20만 원을 씁니다.</p><button class="btn fill" id="attack">고른 방식에 공격해 보기</button></div><ol id="alog" role="status"><li>위에서 방식을 바꿔 가며 눌러 보세요. "마지막 잔액"과 "예약 개선판"의 결과가 다릅니다.</li></ol></div>
+</div></section>
+
+<section class="part"><div class="wrap lab">
+ <div><h3>은행을 마음대로 멈춰 보기</h3><div id="ctl"></div>
+  <h3 style="margin-top:30px">직접 결제하기</h3><div class="row" style="border:0;padding-top:0"><select id="who" aria-label="고객"></select><select id="amt" aria-label="금액"><option value="4500">커피 4,500원</option><option value="28000">저녁 식사 28,000원</option><option value="60000">장보기 60,000원</option><option value="250000">가전제품 250,000원</option></select></div>
+  <div class="row" style="border:0;padding-top:0"><button class="btn fill" id="pay">가게에서 결제</button><button class="btn" id="atm">창구에서 출금</button></div><div id="res" role="status"></div></div>
+ <div><div class="row" style="border:0;padding-top:0"><h3 style="flex:1;margin:0">최근 결제</h3><button class="btn" id="auto"></button><button class="btn" id="reset">처음부터</button></div><ol id="feed"></ol></div>
+</div></section>
+<script>
+const $=i=>document.getElementById(i),won=n=>Number(n).toLocaleString('ko-KR')+'원',next={A:'B',B:'C',C:'A'},prev={B:'A',C:'B',A:'C'},wait=ms=>new Promise(r=>setTimeout(r,ms));
+const why={INSUFFICIENT:'잔액이 모자라요',STANDIN_LIMIT:'대신 내줄 한도를 넘었어요',HOME_TIMEOUT:'은행이 답하지 않아요',STANDIN_TIMEOUT:'대신할 은행이 답하지 않아요',TIED:'한도로 떼어 둔 돈이에요',CUTOVER_WAIT:'은행이 돌아오는 중이에요',BAD_SIGNATURE:'서명이 달라요',PID_REUSED:'이미 쓴 결제 번호예요',NO_ANSWER:'은행이 꺼져 있어요'};
+const WAYS=[['ESCROW','예약 개선판','평소에 돈을 조금 떼어 맡겨 둡니다. 모자라면 A은행에 물어봅니다.','맡겨 둔 만큼만 내주므로 손해가 없음'],['RESERVED','예약 한도','평소에 돈을 조금 떼어 맡겨 둡니다.','손해는 없지만 한도가 작으면 거절'],['HYBRID','혼합','맡겨 둔 돈을 먼저 쓰고, 모자라면 마지막 잔액을 봅니다.','더 많이 내주는 대신 손해가 날 수 있음'],['SNAPSHOT','마지막 잔액','멈추기 직전에 전해 받은 잔액까지 내줍니다.','가장 많이 내주지만 공격에 약함'],['NONE','대행 없음','아무도 대신하지 않습니다.','은행이 멈추면 결제도 멈춤']];
+const nameOf=p=>WAYS.find(w=>w[0]===p)[1];
 const post=(p,b={})=>fetch('/api/'+p,{method:'POST',body:JSON.stringify(b)}).then(r=>r.json());
-let seen=null,auto=false;
-$('who').innerHTML=['A','B','C'].flatMap(b=>[0,1].map(i=>`<option value="${b}00${i}">${b}은행 고객 ${i+1}</option>`)).join('');
-$('banks').innerHTML=['A','B','C'].map(b=>`<div class="bank" id="b${b}"><div class="name"><b>${b}은행</b><span class="st"></span></div><div class="num"><span>고객 예금</span><b class="dep"></b></div><div class="num"><span>줄 돈</span><b class="to"></b></div><div class="num"><span>받을 돈</span><b class="from"></b></div><div class="tools"><button class="pw"></button><button class="cutb"></button></div></div>`).join('');
-for(const b of 'ABC'){const e=$('b'+b);e.querySelector('.pw').onclick=()=>post(e.dataset.p==='off'?'start':'kill',{bank:b});e.querySelector('.cutb').onclick=()=>post('cut',{bank:b,on:e.dataset.c!=='1'})}
-$('auto').onclick=()=>post('auto',{on:!auto}).then(tick);
-$('reset').onclick=()=>post('reset',{policy:$('policy').value}).then(()=>{seen=null;$('res').textContent=''});
-$('policy').onchange=()=>$('reset').click();
-async function buy(kind){const c=$('who').value,r=await post(kind,{bank:c[0],customer:c,amount:+$('amt').value}),e=$('res'),ok=r.status==='APPROVED';e.className='res '+(ok?'y':'n');
- e.textContent=!ok?'거절: '+(why[r.reason]||r.reason||''):kind==='direct'?'출금됐습니다.':r.authorizer===c[0]?`${c[0]}은행이 승인했습니다.`:`${r.authorizer}은행이 대신 승인했습니다.`}
-$('pay').onclick=()=>buy('pay');$('atm').onclick=()=>buy('direct');
-function dot(b,cls){if(matchMedia('(prefers-reduced-motion:reduce)').matches)return;const w=$('w'+b),c=document.createElementNS('http://www.w3.org/2000/svg','circle');c.setAttribute('r',8);c.setAttribute('fill',{y:'#0b7a55',r:'#b4530a',n:'#b3261e'}[cls]);$('dots').append(c);const L=w.getTotalLength(),t0=performance.now();(function f(t){const k=(t-t0)/650;if(k>=1)return c.remove();const p=w.getPointAtLength(L*Math.max(0,k));c.setAttribute('cx',p.x);c.setAttribute('cy',p.y);requestAnimationFrame(f)})(t0)}
-function draw(s){if(!s.hub)return;const st=Object.fromEntries(s.hub.banks.map(x=>[x.bank,x.state])),B=s.banks;auto=s.auto;$('auto').textContent=auto?'자동 결제 멈춤':'자동 결제 시작';if(document.activeElement!==$('policy'))$('policy').value=s.policy;
- const roam=s.policy!=='NONE',allOn='ABC'.split('').every(b=>B[b].power==='on');$('reset').disabled=$('policy').disabled=!allOn;let msg='',held=0;
- for(const b of 'ABC'){const v=B[b],e=$('b'+b),bad=v.power!=='on'||v.cut,helping=roam&&'ABC'.split('').some(h=>next[h]===b&&['DOWN','CATCHUP','CUTOVER'].includes(st[h]));e.dataset.p=v.power;e.dataset.c=v.cut?1:0;
-  e.className='bank'+(v.power!=='on'?' off':v.cut?' cut':helping?' helping':'');const q=e.querySelector('.st');q.className='st'+(!bad&&(helping||st[b]!=='UP')?' w':'');
-  q.textContent=v.power==='booting'?'켜지는 중':v.power==='off'?'꺼짐':v.cut?'연결 끊김':st[b]!=='UP'?'장부 맞추는 중':helping?'대신 결제하는 중':'정상';
-  const d=k=>v.due.filter(x=>x.account.startsWith(k)).reduce((a,x)=>a+Math.abs(x.amount),0);held+=v.accounts.reduce((a,x)=>a+x.held,0);
-  e.querySelector('.dep').textContent=won(v.accounts.reduce((a,x)=>a+x.balance,0));e.querySelector('.to').textContent=won(d('DUE_TO'));e.querySelector('.from').textContent=won(d('DUE_FROM'));
-  const p=e.querySelector('.pw');p.textContent=v.power==='on'?'은행 끄기':v.power==='off'?'다시 켜기':'켜지는 중';p.disabled=v.power==='booting';p.className='pw'+(v.power==='on'?' danger':' primary');const c=e.querySelector('.cutb');c.textContent=v.cut?'다시 연결':'연결 끊기';c.disabled=v.power!=='on';
-  $('w'+b).setAttribute('class','wire'+(bad?' dead':helping?' roam':''));
-  if(bad)msg=!roam?`${b}은행이 멈췄고 대신할 은행이 없어 ${b}은행 고객은 결제할 수 없습니다.`:st[b]==='UP'?`${b}은행이 응답하지 않습니다. 확인하는 중입니다.`:`${b}은행이 멈췄습니다. ${next[b]}은행이 ${b}은행 고객의 결제를 대신하고 있습니다.`;
-  else if(st[b]!=='UP')msg=`${b}은행이 돌아왔습니다. 밀린 결제를 장부에 옮기고 있습니다.`}
- $('say').textContent=msg||'세 은행 모두 정상입니다. 은행을 하나 꺼 보세요.';$('say').className='say'+(msg?' roam':'');
- const g=Object.values(s.gaps).reduce((a,x)=>a+Math.abs(x),0);$('f2').textContent=won(g);$('gap').className='gap'+(g?'':' zero');$('f3').textContent=won(held);$('f1').textContent=s.tally.tried?`${s.tally.ok} / ${s.tally.tried}건`:'-';
- const P=s.hub.payments;const cls=p=>p.state==='DECLINED'?'n':p.authorizer===p.home?'y':'r';
- if(seen)P.filter(p=>p.decided_ms&&!seen.has(p.pid)).slice(0,8).forEach(p=>dot(p.authorizer||p.home,cls(p)));seen=new Set(P.filter(p=>p.decided_ms).map(p=>p.pid));
- $('feed').innerHTML=P.map(p=>`<li><span>${p.home}은행</span><span>${won(p.amount)}</span><span class="${cls(p)}">${p.state==='APPROVED'?(p.authorizer===p.home?'승인':p.authorizer+'은행 대행'):p.state==='DECLINED'?(why[p.reason]||'거절'):'처리 중'}</span></li>`).join('')}
-async function tick(){try{draw(await(await fetch('/api/state')).json())}catch{$('say').textContent='시연 프로그램과 연결이 끊겼습니다. 다시 실행해 주세요.'}}
-(async()=>{for(;;){await tick();await new Promise(r=>setTimeout(r,400))}})();
+let S=null,seen=null,auto=false,busy=false,coffee=0,denied=false,bubT=0,last='A',hit=false,back=false;   // hit: 이번 판에 은행이 멈춘 적이 있음, back: 장부까지 맞춤
+
+$('ways').innerHTML=WAYS.map(w=>`<label><input type="radio" name="way" value="${w[0]}"><b>${w[1]}</b><span>${w[2]}</span><span>${w[3]}</span></label>`).join('');
+$('who').innerHTML=[...'ABC'].flatMap(b=>[0,1].map(i=>`<option value="${b}00${i}">${b}은행 고객 ${i+1}</option>`)).join('');
+$('ctl').innerHTML=[...'ABC'].map(b=>`<div class="row" id="k${b}"><b>${b}은행</b><em></em><button class="btn pw"></button><button class="btn cut"></button></div>`).join('');
+$('builds').innerHTML=[['A',110,150,'#3b6ff5','#2450c4'],['B',320,176,'#ff8a3d','#d3631a'],['C',530,138,'#2fa97c','#1d7f5b']].map(([b,x,h,c,d])=>{const y=262-h;let w='';for(let r=0;r<Math.floor((h-74)/34);r++)for(let i=0;i<3;i++)w+=`<rect class="win" x="${x-54+i*42}" y="${y+54+r*34}" width="24" height="20" rx="3"/>`;
+ return `<g id="b${b}"><rect class="wall" x="${x-75}" y="${y}" width="150" height="${h}" fill="${c}" stroke="#12203a" stroke-width="4"/><rect class="roof" x="${x-84}" y="${y-10}" width="168" height="50" rx="6" fill="${d}" stroke="#12203a" stroke-width="4"/><text class="sign" x="${x}" y="${y+26}" text-anchor="middle">${b}은행</text>${w}<rect x="${x-17}" y="226" width="34" height="36" fill="#12203a"/><g class="board"><rect x="${x-52}" y="${y+62}" width="104" height="36" rx="5" fill="#fff" stroke="#12203a" stroke-width="3.5" transform="rotate(-5 ${x} ${y+80})"/><text x="${x}" y="${y+87}" text-anchor="middle" font-size="20" transform="rotate(-5 ${x} ${y+80})" style="fill:#c62f26">영업 중단</text></g>
+ <g class="pill" data-y="${y}"><rect x="${x-92}" y="${y-56}" width="184" height="34" rx="17"/><text x="${x}" y="${y-32}" text-anchor="middle"></text></g></g>`}).join('');
+
+const on=(id,f)=>$(id).onclick=f;
+on('s1',()=>{coffee=0;denied=false;act('kill',{bank:'A'})});on('s3',()=>S&&S.banks.A.cut?act('cut',{bank:'A',on:false}):act('start',{bank:'A'}));
+on('s2',async()=>{busy=true;draw(S);const r=await post('pay',{bank:'A',customer:'A000',amount:4500});busy=false;await show(r);if(r.status!=='APPROVED')denied=true;else if(r.authorizer==='B')coffee++;tick()});
+const act=async(p,b)=>{await post(p,b);tick()};
+const fresh=async p=>{await post('reset',{policy:p});seen=null;hit=back=false;coffee=0;denied=false;last='A';$('res').textContent='';$('bub').style.display='none';await tick()};
+on('auto',()=>act('auto',{on:!auto}));on('reset',()=>fresh(S.policy));
+$('ways').onchange=e=>{$('alog').innerHTML=`<li>${nameOf(e.target.value)} 방식으로 바꿨습니다.</li>`;fresh(e.target.value)};
+for(const b of 'ABC'){const e=$('k'+b);e.querySelector('.pw').onclick=()=>act(S.banks[b].power==='off'?'start':'kill',{bank:b});e.querySelector('.cut').onclick=()=>act('cut',{bank:b,on:!S.banks[b].cut})}
+async function buy(kind){const c=$('who').value,r=await post(kind,{bank:c[0],customer:c,amount:+$('amt').value}),e=$('res'),ok=r.status==='APPROVED';e.className=ok?'y':'n';e.textContent=!ok?'거절됐어요. '+(why[r.reason]||r.reason||''):kind==='direct'?'출금됐어요.':r.authorizer===c[0]?`${c[0]}은행이 결제했어요.`:`${r.authorizer}은행이 대신 결제했어요.`;tick()}
+on('pay',()=>buy('pay'));on('atm',()=>buy('direct'));
+
+// 결제 한 건이 카페에서 중계 서버를 거쳐 은행까지 갔다 오는 모습. 결과는 이미 받은 실제 응답이다
+const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+function run(id,rev,color,ms,r=11){if(calm)return Promise.resolve();const w=$(id),c=document.createElementNS('http://www.w3.org/2000/svg','circle'),L=w.getTotalLength(),t0=performance.now();c.setAttribute('r',r);c.setAttribute('fill',color);c.setAttribute('stroke','#fff');c.setAttribute('stroke-width',4);$('dots').append(c);
+ return new Promise(ok=>(function f(){const k=Math.min(1,(performance.now()-t0)/ms),p=w.getPointAtLength(L*(rev?1-k:k));c.setAttribute('cx',p.x);c.setAttribute('cy',p.y);if(k<1)requestAnimationFrame(f);else{c.remove();ok()}})())}
+async function show(r){const ok=r.status==='APPROVED',by=r.authorizer||'A',col=ok?'#ffd24a':'#ff6a5c';await run('rS',0,'#ffd24a',420);if(r.authorizer||S.banks.A.power==='on'){await run('r'+by,0,'#ffd24a',480);await run('r'+by,1,col,480)}await run('rS',1,col,420);
+ $('t1').textContent=ok?'커피 결제 완료!':'결제가 안 돼요';$('t2').textContent=ok?(by==='A'?'A은행이 냈어요':by+'은행이 대신 냈어요'):(why[r.reason]||'거절됐어요');$('bub').setAttribute('class','say'+(ok?'':' no'));$('bub').style.display='';clearTimeout(bubT);bubT=setTimeout(()=>$('bub').style.display='none',9000)}
+
+on('attack',async()=>{const log=(t,c='')=>{$('alog').insertAdjacentHTML('beforeend',`<li class="${c}">${t}</li>`)},mine=()=>S.banks.A.accounts.find(x=>x.id==='A000').balance;busy='attack';$('alog').innerHTML='';
+ try{await post('auto',{on:false});await fresh(S.policy);busy='attack';draw(S);await wait(2500);
+ await post('cut',{bank:'A',on:true});await tick();log('A은행의 연결을 끊었습니다.');await wait(900);
+ const w=await post('direct',{bank:'A',customer:'A000',amount:200000}),got=w.status==='APPROVED';log(got?'A은행 창구에서 200,000원을 찾았습니다.':'A은행 창구가 거절했습니다. '+(why[w.reason]||''));
+ let r;for(let i=0;i<4;i++){r=await post('pay',{bank:'A',customer:'A000',amount:200000});if(r.status==='APPROVED'||!['HOME_TIMEOUT','CUTOVER_WAIT'].includes(r.reason)||S.policy==='NONE')break;await wait(700)}
+ log(r.status==='APPROVED'?`가게에서 또 200,000원을 썼고, ${r.authorizer}은행이 대신 냈습니다.`:'가게에서 또 200,000원을 쓰려고 했지만 거절됐습니다. '+(why[r.reason]||'')+'.');await wait(900);
+ await post('cut',{bank:'A',on:false});log('연결을 되돌리고 장부를 맞춥니다.');
+ for(let i=0;i<60;i++){await wait(400);await tick();if(S.hub.banks.find(x=>x.bank==='A').state==='UP'&&!Object.values(S.gaps).some(Boolean)&&i>2)break}
+ const m=mine();log(m<0?`내 통장 ${won(m)}. 은행이 ${won(-m)}을 손해 봤습니다.`:`내 통장 ${won(m)}. 은행 손해는 0원입니다.`,'end '+(m<0?'bad':'good'))}
+ finally{busy=false;draw(S)}});
+
+function draw(s){if(!s||!s.hub)return;S=s;const B=s.banks,st=Object.fromEntries(s.hub.banks.map(x=>[x.bank,x.state])),roam=s.policy!=='NONE',bad=b=>B[b].power!=='on'||B[b].cut;auto=s.auto;
+ const down=[...'ABC'].find(b=>bad(b)),returning=[...'ABC'].find(b=>!bad(b)&&st[b]!=='UP'),f=down||returning||last,h=next[f];last=f;if(down||returning){hit=true;back=false}
+ const due=(b,k)=>Math.abs(B[b].due.filter(x=>x.account===k).reduce((a,x)=>a+x.amount,0)),owe=due(f,'DUE_TO:'+h),lent=due(h,'DUE_FROM:'+f),same=owe===lent;if(hit&&!down&&!returning&&same)back=true;
+ const locked=!!busy,allOn=[...'ABC'].every(b=>B[b].power==='on');
+ document.body.className=down?'night':'';
+ for(const b of 'ABC'){const v=B[b],g=$('b'+b),helping=roam&&(bad(prev[b])||st[prev[b]]!=='UP')&&!bad(b),p=g.querySelector('.pill'),
+  t=v.power==='booting'?'켜지는 중':v.power==='off'?'멈춤':v.cut?'연결 끊김':st[b]!=='UP'?'장부 맞추는 중':helping?`${prev[b]}은행 대신 결제`:'정상 영업';
+  g.setAttribute('class',v.power==='off'?'dead':v.power==='booting'?'dead boot':'');p.setAttribute('class','pill'+(bad(b)?' bad':helping||st[b]!=='UP'?' help':''));p.lastElementChild.textContent=t;
+  $('r'+b).setAttribute('class','road'+(bad(b)?' cutoff':helping?' busy':''));
+  const k=$('k'+b),pw=k.querySelector('.pw'),c=k.querySelector('.cut');k.querySelector('em').textContent=t;pw.textContent=v.power==='on'?'서버 끄기':'서버 켜기';pw.disabled=locked||v.power==='booting';c.textContent=v.cut?'다시 연결':'연결만 끊기';c.disabled=locked||v.power!=='on'}
+ const T=!down&&!returning?(back?[owe?'장부가 1원까지<br>맞았습니다':f+'은행이<br>돌아왔습니다',owe?`멈춘 동안 ${h}은행이 대신 낸 ${won(owe)}이 ${f}은행 장부에도 그대로 옮겨졌습니다.`:'멈춘 동안 대신 낸 돈이 없어 옮길 것도 없었습니다.']:['은행이 멈추면,<br>내 카드도 멈출까요?','A은행 서버를 직접 멈춰 보세요. B은행이 대신 결제하고, A은행이 돌아오면 두 은행의 장부를 맞춥니다.'])
+  :returning&&!down?[`${f}은행이<br>돌아왔습니다`,'멈춘 동안의 결제를 장부에 옮기고 있습니다.']
+  :B[f].power==='booting'?[`${f}은행을<br>다시 켜고 있습니다`,roam?`켜질 때까지는 ${h}은행이 계속 대신 결제합니다.`:'켜질 때까지 결제할 수 없습니다.']
+  :!roam?[`${f}은행이 멈춰서<br>결제도 멈췄습니다`,'"대행 없음" 방식이라 대신할 은행이 없습니다. 잔액이 있어도 커피를 살 수 없습니다.']
+  :B[f].cut?[`${f}은행이 멈췄는지<br>알 수 없습니다`,`연결만 끊겨 창구는 열려 있습니다. ${h}은행이 정해진 만큼만 대신 냅니다.`]
+  :[`${f}은행이 멈췄지만<br>결제는 됩니다`,`${h}은행이 ${f}은행 고객의 결제를 대신 냅니다. ${f==='A'?'커피를 사 보세요.':''}`];
+ if($('title').innerHTML!==T[0])$('title').innerHTML=T[0];$('sub').textContent=T[1];
+ const aBad=bad('A'),step=!hit?1:back?1:aBad?(coffee||denied?3:2):0,row=(id,done,now,dis,label,note,n)=>{const e=$(id);e.className=now?'now':done?'done':'';e.disabled=dis;e.children[0].textContent=done&&!now?'✓':n;e.children[1].textContent=label;e.children[2].textContent=note};
+ const finished=back&&!aBad;
+ row('s1',hit,!locked&&step===1,locked||aBad||!!returning,finished?'A은행 다시 멈추기':'A은행 멈추기',aBad?(B.A.cut?'연결 끊김':'서버를 껐음'):'',1);
+ row('s2',coffee>0,!locked&&step===2,locked,'커피 사기',coffee?`${won(4500*coffee)}, B은행이 대신`:denied?'거절됨':'4,500원',2);
+ row('s3',finished&&hit,!locked&&step===3,locked||!aBad||B.A.power==='booting',B.A.cut?'A은행 다시 연결하기':'A은행 다시 켜기',B.A.power==='booting'?'켜지는 중':returning==='A'?'장부 맞추는 중':finished&&hit?'장부 맞음':'',3);
+ $('n1').textContent=`${h}은행 장부: ${f}은행에서 받을 돈`;$('n2').textContent=`${f}은행 장부: ${h}은행에 줄 돈`;$('v1').textContent=won(lent);$('v2').textContent=won(owe);
+ $('eq').textContent=same?'=':'≠';$('books').className='books'+(!same?' diff':lent?' same':'');$('verdict').textContent=!same?`${won(Math.abs(lent-owe))} 차이. ${f}은행이 아직 모르는 결제입니다.`:lent?'두 은행의 장부가 똑같습니다.':'아직 대신 낸 돈이 없습니다.';
+ document.querySelectorAll('#ways input').forEach(i=>{i.checked=i.value===s.policy;i.disabled=locked||!allOn});$('reset').disabled=$('attack').disabled=locked||!allOn;$('auto').textContent=auto?'자동 결제 멈추기':'손님 여러 명이 계속 결제';$('auto').disabled=busy==='attack';
+ const P=s.hub.payments,cls=p=>p.state==='DECLINED'?'n':p.authorizer===p.home?'y':'r';if(seen&&auto)P.filter(p=>p.decided_ms&&!seen.has(p.pid)).slice(0,6).forEach(p=>run('r'+(p.authorizer||p.home),0,{y:'#0a7a50',r:'#ff8a3d',n:'#c62f26'}[cls(p)],600,8));seen=new Set(P.filter(p=>p.decided_ms).map(p=>p.pid));
+ $('feed').innerHTML=P.map(p=>`<li><span>${p.home}은행 고객</span><span>${won(p.amount)}</span><b class="${cls(p)}">${p.state==='APPROVED'?(p.authorizer===p.home?'결제됨':p.authorizer+'은행이 대신'):p.state==='DECLINED'?'거절':'처리 중'}</b></li>`).join('')||'<li class="none">아직 결제가 없습니다.</li>'}
+async function tick(){try{draw(await(await fetch('/api/state')).json())}catch{$('sub').textContent='시연 프로그램과 연결이 끊겼습니다. 다시 실행해 주세요.'}}
+(async()=>{for(;;){await tick();await wait(400)}})();
 </script></body></html>

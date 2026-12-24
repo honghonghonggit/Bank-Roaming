@@ -9,6 +9,7 @@ from cluster import BANKS, ROOT, Cluster, http, order
 
 CUSTOMERS = {b: {f"{b}{i:03d}": 300_000 for i in range(6)} for b in BANKS}
 POLICIES = {"RESERVED": (30, 0), "SNAPSHOT": (0, 0), "HYBRID": (15, 50_000), "ESCROW": (50, 100_000), "NONE": (0, 0)}
+FONTS = {f"/fonts/{f.name}": f for f in (ROOT / "web" / "fonts").glob("*.woff2")}
 cluster = Cluster("demo")
 state = {"auto": False, "policy": "ESCROW", "power": {b: "on" for b in BANKS}, "cut": {b: False for b in BANKS}}
 last = {b: {"accounts": [], "entries": [], "due": [], "unsent": 0} for b in BANKS}
@@ -102,6 +103,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(json.dumps(snapshot()).encode())
         elif self.path == "/":
             self.send((ROOT / "web" / "index.html").read_bytes(), "text/html")
+        elif self.path in FONTS:
+            self.send(FONTS[self.path].read_bytes(), "font/woff2")
         else:
             self.send_error(404)
 

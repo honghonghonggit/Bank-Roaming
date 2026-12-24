@@ -8,7 +8,6 @@ FAULT = {"CRASH": "은행이 꺼짐", "CUT_HUB": "중계 서버와만 끊김", "
 
 
 ALL = ("outage", "normal", "direct")
-SEES = {"NONE": "-", "FIXED": "없음", "RESERVED": "떼어 준 한도", "SNAPSHOT": "잔액 전체", "HYBRID": "잔액 전체", "ESCROW": "떼어 준 한도"}
 
 
 def load(name, key="label"):
@@ -84,8 +83,8 @@ star = lambda p: f"**{NAME[p]}**" if p == "ESCROW" else NAME[p]
 rate = lambda r, k: f"{pct(r, k + 'Approved', k + 'Affordable'):.1f}%"
 tied = lambda r: f"{s(r, 'tiedPct') / len(r):.1f}%"
 
-short = table(["승인 방식", "장애 중 승인율", "평소까지 합친 승인율", "평소 묶이는 돈", "이중 사용 공격 손실", "대행 은행이 아는 것"], [
-    [star(p), rate(r, "outage"), f"{overall(r):.1f}%", tied(r), small(loss(attack[p])), SEES[p]] for p, r in main.items()])
+short = table(["대신 내주는 방식", "은행이 멈춘 동안 결제된 비율", "평소까지 합친 비율", "두 번 쓰기 공격에 잃은 돈", "평소에 묶이는 돈"], [
+    [star(p), rate(r, "outage"), f"{overall(r):.1f}%", small(loss(attack[p])), tied(r)] for p, r in main.items()])
 
 m = table(["승인 방식", "장애 중 (95% 구간)", "평소", "창구 출금", "모두 합쳐", "묶인 돈", "초과 지출 합계", "초과 지출 고객", "복구 뒤 전환(평균)", "돈이 틀린 실험"], [
     [star(p), f"{rate(r, 'outage')} ({ci(r, 'outageApproved', 'outageAffordable')})", rate(r, "normal"), rate(r, "direct"), f"{overall(r):.2f}%", tied(r), won(s(r, "overdraft")),
@@ -215,12 +214,14 @@ D = lambda x, y: diff_ci(main[x], main[y], "outageApproved", "outageAffordable")
 
 block = f"""{short}
 
-- **예약 계열은 초과 지출이 0원이고 잔액을 다른 은행에 알리지 않습니다.** 대신 평소 돈을 떼어 두므로, 평소까지 합친 승인율은 잔액을 보고 승인하는 방식보다 낮습니다. 공격이 없다면 마지막 잔액 방식이 가장 많이 승인합니다.
-- **예약 개선판이 모든 면에서 나은 것은 아닙니다.** 예약 한도와 비교하면 장애 중 승인율은 {pct(main['ESCROW'], 'outageApproved', 'outageAffordable') - pct(main['RESERVED'], 'outageApproved', 'outageAffordable'):+.1f}%p, 창구 출금 성공률은 {pct(main['ESCROW'], 'directApproved', 'directAffordable') - pct(main['RESERVED'], 'directApproved', 'directAffordable'):+.1f}%p, 모두 합치면 {overall(main['ESCROW']) - overall(main['RESERVED']):+.1f}%p입니다. 장애 때를 위해 평소를 조금 내준 선택입니다.
-- **무작위 장애 {seeds}가지**를 모든 방식에 똑같이 넣었습니다. 공격과 설정을 바꾼 실험까지 {total_runs:,}번, 결제 {int(total_pays):,}건을 돌렸고 복구 뒤 장부가 틀린 경우는 {total_bad}번입니다.
-- **실제 서버 실험 {real_n}번**에서 장부가 틀린 경우는 {real_bad}번입니다. 장애 뒤 첫 승인까지는 중간값으로 A은행을 강제로 껐을 때 {med(roam('KILL'), 'first_ok_ms'):.0f}ms, 연결만 끊었을 때 {med(roam('CUT_HUB', 'ISOLATE'), 'first_ok_ms'):.0f}ms였습니다. 끊긴 쪽은 답을 0.8초 기다린 뒤 넘깁니다.
-- **위조와 재전송 {f_n}번** 중 통한 것은 {f_bad}번입니다.
-- 승인율은 잔액이 충분했던 결제만 센 값이고, 공격 손실은 공격한 고객의 잔액 합계 대비 비율입니다."""
+- **공격이 없다면 마지막 잔액이 가장 많이 결제해 줍니다.** 하지만 두 번 쓰기 공격을 받으면 공격한 고객 잔액의 {loss(attack['SNAPSHOT']):.0f}%를 잃습니다.
+- **예약 방식 두 가지는 공격에 잃은 돈이 0원입니다.** 다른 은행에 고객 잔액을 알려 주지도 않습니다. 대신 평소에 돈이 묶입니다.
+- **예약 개선판이 모든 면에서 낫지는 않습니다.** 예약 한도보다 은행이 멈춘 동안은 {pct(main['ESCROW'], 'outageApproved', 'outageAffordable') - pct(main['RESERVED'], 'outageApproved', 'outageAffordable'):+.1f}%p이지만, 창구 출금까지 모두 합치면 {overall(main['ESCROW']) - overall(main['RESERVED']):+.1f}%p입니다.
+- **장부가 틀린 경우는 0번이어야 합니다.** 장애와 공격을 바꿔 가며 {total_runs:,}번, 결제 {int(total_pays):,}건을 가상으로 돌린 결과 {total_bad}번이었습니다. 서버를 실제로 끄고 끊은 {real_n}번에서도 {real_bad}번이었습니다.
+- 은행 서버를 끈 뒤 다른 은행이 첫 결제를 해 주기까지 {med(roam('KILL'), 'first_ok_ms') / 1000:.2f}초, 연결만 끊었을 때는 {med(roam('CUT_HUB', 'ISOLATE'), 'first_ok_ms') / 1000:.2f}초 걸렸습니다(중간값).
+- 가짜 결제와 훔친 요청을 {f_n}번 보냈고 통한 것은 {f_bad}번입니다.
+
+결제된 비율은 잔액이 충분했던 결제만 센 값이고, 잃은 돈은 공격한 고객의 잔액 합계 대비 비율입니다."""
 p = ROOT / "README.md"
 t = p.read_text(encoding="utf-8")
 i, j = t.index("<!-- results:start"), t.index("<!-- results:end -->")
