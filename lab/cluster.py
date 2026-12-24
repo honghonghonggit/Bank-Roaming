@@ -1,4 +1,4 @@
-"""은행 3곳과 중계 서버를 실제 프로세스로 띄우고 끄는 도구."""
+"""은행 3곳과 중계 서버 3대를 실제 프로세스로 띄우고 끄는 도구."""
 import base64, functools, hashlib, json, os, pathlib, subprocess, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from cryptography.hazmat.primitives import hashes, serialization as ser
@@ -8,7 +8,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 JAR = ROOT / "server" / "target" / "bank-roaming.jar"
 KEYS = ROOT / ".run" / "keys"
 BANKS = ["A", "B", "C"]
-PORT = {"A": 8101, "B": 8102, "C": 8103, "HUB": 8100}
+HUBS = ["H1", "H2", "H3"]
+PORT = {"A": 8101, "B": 8102, "C": 8103, "H1": 8100, "H2": 8110, "H3": 8120}
 # 로컬 서버만 부르므로 시스템 프록시를 쓰지 않는다
 _open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
@@ -55,6 +56,19 @@ def http(node, path, body=None, timeout=3.0):
         return None
 
 
+def pay(o, first=0, limit=20.0, wait=8.0):
+    """가게가 하는 일. 답이 없거나 결과를 모른다고 하면 같은 번호로 다음 중계 서버에 다시 보낸다. 끝내 모르면 None."""
+    end, n = time.time() + limit, first
+    while time.time() < end:
+        a = http(HUBS[n % len(HUBS)], "/payments", o, wait)
+        if a:
+            return a
+        n += 1
+        if (n - first) % len(HUBS) == 0:
+            time.sleep(0.3)
+    return None
+
+
 class Cluster:
     def __init__(self, db_prefix="roaming"):
         self.prefix = db_prefix
@@ -65,10 +79,10 @@ class Cluster:
     def start(self, node):
         if node in self.procs and self.procs[node].poll() is None:
             return
-        env = dict(os.environ, PORT=str(PORT[node]), BANK_ID=node, DB_NAME=f"{self.prefix}_{node.lower()}", ROAMING_DEV="true", KEY_DIR=str(KEYS))
+        env = dict(os.environ, PORT=str(PORT[node]), BANK_ID=node, HUB_ID=node, DB_NAME=f"{self.prefix}_{node.lower()}", ROAMING_DEV="true", KEY_DIR=str(KEYS))
         log = open(self.logs / f"{node}.log", "a")
         self.procs[node] = subprocess.Popen(
-            ["java", "-Xmx256m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-jar", str(JAR), "--role=" + ("hub" if node == "HUB" else "bank")],
+            ["java", "-Xmx256m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-jar", str(JAR), "--role=" + ("hub" if node in HUBS else "bank")],
             env=env, stdout=log, stderr=log)
 
     def kill(self, node):
@@ -99,11 +113,12 @@ class Cluster:
         for n in PORT:
             self.kill(n)
 
-    def block(self, bank, peers):
-        http(bank, "/dev/block", peers)
+    def block(self, node, peers):
+        http(node, "/dev/block", peers)
 
     def reset(self, policy, pct, cap, customers):
-        http("HUB", "/dev/reset", {"roaming": policy != "NONE", "gate": policy in ("FIXED", "SNAPSHOT", "HYBRID")})
+        for h in HUBS:
+            http(h, "/dev/reset", {"roaming": policy != "NONE", "gate": policy in ("FIXED", "SNAPSHOT", "HYBRID")}, 20)
         keys = {b: {c: public(customer_key(c)) for c in customers[b]} for b in BANKS}
         with ThreadPoolExecutor(3) as ex:
             list(ex.map(lambda b: http(b, "/dev/reset", {"policy": policy, "quotaPct": pct, "cap": cap, "customers": customers[b], "keys": keys[b]}, 20), BANKS))

@@ -30,8 +30,12 @@ public record Policy(Kind kind, int quotaPct, long cap, Safety safety) {
     }
 
     /** 안전장치를 하나씩 꺼서 실험이 실제로 오류를 잡아내는지 확인하기 위한 스위치. 운영 값은 모두 true다. */
-    public record Safety(boolean matchOriginal, boolean tombstone, boolean catchUpGate, boolean snapshotVersion) {
-        public static final Safety ON = new Safety(true, true, true, true);
+    public record Safety(boolean matchOriginal, boolean tombstone, boolean catchUpGate, boolean snapshotVersion, boolean quorum, boolean takeoverCancel) {
+        public static final Safety ON = new Safety(true, true, true, true, true, true);
+        public Safety without(String name) {
+            return new Safety(matchOriginal && !name.equals("match"), tombstone && !name.equals("tombstone"), catchUpGate && !name.equals("gate"),
+                    snapshotVersion && !name.equals("version"), quorum && !name.equals("quorum"), takeoverCancel && !name.equals("takeover"));
+        }
     }
 
     public Policy {

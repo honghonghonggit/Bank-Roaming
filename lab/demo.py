@@ -5,7 +5,8 @@
 import json, os, random, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from concurrent.futures import ThreadPoolExecutor
-from cluster import BANKS, ROOT, Cluster, http, order
+from cluster import BANKS, HUBS, ROOT, Cluster, http, order
+from cluster import pay as send
 
 CUSTOMERS = {b: {f"{b}{i:03d}": 300_000 for i in range(6)} for b in BANKS}
 POLICIES = {"RESERVED": (30, 0), "SNAPSHOT": (0, 0), "HYBRID": (15, 50_000), "ESCROW": (50, 100_000), "NONE": (0, 0)}
@@ -21,7 +22,7 @@ pool = ThreadPoolExecutor(16)
 def pay(bank, customer, amount):
     o = order("m" + uuid.uuid4().hex[:10], bank, customer, amount)      # 고객 휴대폰이 서명하는 자리
     during = state["power"][bank] != "on" or state["cut"][bank]
-    r = http("HUB", "/payments", o, 6) or {"status": "DECLINED", "reason": "NO_ANSWER", "authorizer": None}
+    r = send(o, random.randrange(3), 10) or {"status": "DECLINED", "reason": "NO_ANSWER", "authorizer": None}
     if during:
         with lock:
             tally["tried"] += 1
@@ -61,7 +62,7 @@ def snapshot():
     due = lambda b, key: sum(d["amount"] for d in views[b]["due"] if d["account"] == key)
     # 대행 은행이 받을 돈과 원 은행이 줄 돈의 차이. 원 은행이 꺼져 있는 동안 벌어지고 복구되면 0이 된다
     gaps = {b: -due(BANKS[(i + 1) % 3], f"DUE_FROM:{b}") - due(b, f"DUE_TO:{BANKS[(i + 1) % 3]}") for i, b in enumerate(BANKS)}
-    return {"hub": http("HUB", "/view"), "banks": views, "gaps": gaps, "auto": state["auto"], "policy": state["policy"], "tally": tally}
+    return {"hub": next((v for v in (http(h, "/view", timeout=0.8) for h in HUBS) if v), None), "banks": views, "gaps": gaps, "auto": state["auto"], "policy": state["policy"], "tally": tally}
 
 
 def act(path, q):
@@ -80,7 +81,7 @@ def act(path, q):
         state["power"][b] = "booting"
         pool.submit(power_on, b)
     elif path == "/api/cut":
-        cluster.block(b, ["HUB", *[x for x in BANKS if x != b]] if q["on"] else [])
+        cluster.block(b, [*HUBS, *[x for x in BANKS if x != b]] if q["on"] else [])
         state["cut"][b] = bool(q["on"])
     elif path == "/api/auto":
         state["auto"] = bool(q["on"])

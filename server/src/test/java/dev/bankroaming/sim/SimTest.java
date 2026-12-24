@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import dev.bankroaming.core.Msg.*;
 import dev.bankroaming.core.Policy;
 import dev.bankroaming.core.Policy.Safety;
+import dev.bankroaming.hub.HubMsg.*;
 import java.util.*;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -34,7 +35,7 @@ class SimTest {
     }
 
     @Test void 짝_맞추기를_끄면_검사기가_이중_출금을_잡는다() {
-        var p = Policy.of("RESERVED", 30, 0).with(new Safety(false, true, true, true));
+        var p = Policy.of("RESERVED", 30, 0).with(Safety.ON.without("match"));
         assertTrue(new Trial(1, "random").run(world, p).violations.stream().anyMatch(v -> v.startsWith("DOUBLE_DEBIT")));
     }
 
@@ -54,7 +55,7 @@ class SimTest {
         b.receiveGrants(a.openGrants());     // 같은 알림이 두 번 와도 한 번만 더한다
         var o = Trial.signed("p", "A", "A000", 8000);
         assertEquals("NEED_RECLAIM", a.debit(o, false).status());
-        var q = a.reclaimOf("p");
+        var q = a.reclaimOf(o, false);
         long got = b.reclaim(q);
         assertEquals(got, b.reclaim(q));
         a.applyReclaim(q, got);
@@ -94,6 +95,38 @@ class SimTest {
         a.applyAdvices(new AdviceBatch("B", List.of(new Advice(2, "mine", "CANCEL", "A000", 3000, 0, ok.sig()))));
         assertEquals(7000, a.db().num("select balance from account where id='A000'"));
         assertEquals(1, a.db().num("select count(*) from dispute"));
+    }
+
+    @Test void 창구에서_찾은_번호로_가게에서_또_결제하면_돈이_따로_빠진다() {
+        var a = fresh(Policy.of("NONE", 0, 0));
+        var o = Trial.signed("p", "A", "A000", 3000);
+        assertEquals("APPROVED", a.direct(o, true).status());
+        assertEquals("APPROVED", a.debit(o, true).status());
+        assertEquals(4000, a.db().num("select balance from account where id='A000'"));
+    }
+
+    @Test void 대행이_취소되면_우리가_뺀_결제는_그대로_남는다() {
+        var a = fresh(Policy.of("NONE", 0, 0));
+        var o = Trial.signed("p", "A", "A000", 3000);
+        a.debit(o, true);
+        a.applyAdvices(new AdviceBatch("B", List.of(new Advice(1, "p", "APPROVE", "A000", 3000, 0, o.sig()))));
+        assertEquals(-3000, -a.db().num("select sum(amount) from entry where account='DUE_TO:B'"));
+        a.applyAdvices(new AdviceBatch("B", List.of(new Advice(2, "p", "CANCEL", "A000", 3000, 0, o.sig()))));
+        assertEquals(3000, a.db().num("select sum(amount) from entry where account='CLEARING'"));
+        assertEquals(7000, a.db().num("select balance from account where id='A000'"));
+    }
+
+    @Test void 과반이_적은_결과는_더_큰_순번이_와도_바뀌지_않는다() {
+        fresh(Policy.of("NONE", 0, 0));
+        var o = Trial.signed("p", "A", "A000", 3000);
+        var h1 = world.hub.get("H1"); var h2 = world.hub.get("H2"); var h3 = world.hub.get("H3");
+        var yes = new Value("APPROVED", "A", null, "");
+        for (var h : List.of(h1, h2)) { assertTrue(h.prepare(new Prepare(o, 16, false)).ok()); assertTrue(h.accept(new Accept(o, 16, yes)).ok()); }
+        // 확정됐다는 사실을 아무도 못 들은 채 H3가 나선다. H2와 겹치므로 적힌 결과를 반드시 보게 된다.
+        assertTrue(h3.prepare(new Prepare(o, 34, true)).ok());
+        assertEquals(yes, h2.prepare(new Prepare(o, 34, true)).accepted());
+        // 밀려난 순번으로는 더 적을 수 없다.
+        assertFalse(h2.accept(new Accept(o, 16, new Value("DECLINED", null, "X", ""))).ok());
     }
 
     private static void shareKeys() { world.bank.get("B").receiveKeys(world.bank.get("A").openKeys()); }

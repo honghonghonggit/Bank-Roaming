@@ -4,21 +4,24 @@ import dev.bankroaming.bank.BankService;
 import dev.bankroaming.core.Db;
 import dev.bankroaming.core.Msg.*;
 import dev.bankroaming.core.Policy;
+import dev.bankroaming.hub.HubFlow;
+import dev.bankroaming.hub.HubFlow.Answer;
+import dev.bankroaming.hub.HubMsg.*;
+import dev.bankroaming.hub.HubServer;
 import dev.bankroaming.hub.HubService;
-import dev.bankroaming.hub.HubService.*;
 import java.util.*;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * 가상 시간으로 도는 은행 3곳과 중계 서버.
- * 장부 규칙은 실제 서버와 같은 BankService, HubService를 PostgreSQL 위에서 그대로 실행하고,
+ * 가상 시간으로 도는 은행 3곳과 중계 서버들.
+ * 장부 규칙과 중계 순서는 실제 서버와 같은 BankService, HubService, HubFlow를 PostgreSQL 위에서 그대로 실행하고,
  * 네트워크와 시계만 흉내 낸다. 같은 시드는 항상 같은 순서로 실행되므로 틀린 경우를 그대로 다시 볼 수 있다.
  */
 final class World {
-    static final String HUB = "HUB";
+    static final List<String> HUBS = List.of("H1", "H2", "H3");
     static final List<String> BANKS = List.of("A", "B", "C");
-    static final long HOME_TIMEOUT = 800, STANDIN_TIMEOUT = 800, PEER_TIMEOUT = 300, VIA_TIMEOUT = 500, BEAT = 500, WAIT_LIMIT = 3000;
+    static final long PEER_TIMEOUT = 300, VIA_TIMEOUT = 500;
 
     private record Event(long at, long order, Runnable run) {}
 
@@ -35,7 +38,11 @@ final class World {
     long now = 0;
     final Map<String, Node> nodes = new LinkedHashMap<>();
     final Map<String, BankService> bank = new LinkedHashMap<>();
-    final HubService hub;
+    final Map<String, HubService> hub = new LinkedHashMap<>();
+    private final Map<String, HubFlow> flow = new HashMap<>();
+    /** 이번 실험에서 쓰는 중계 서버. 한 대일 때와 여러 대일 때를 비교한다. */
+    List<String> hubs = HUBS;
+    private Policy.Safety safety = Policy.Safety.ON;
     /** 끊긴 연결. 겹치는 장애가 있을 수 있어 횟수로 센다. */
     final Map<String, Integer> cut = new HashMap<>();
     private Random net = new Random(0);
@@ -46,19 +53,22 @@ final class World {
 
     World(Map<String, Db> dbs) {
         for (var b : BANKS) bank.put(b, new BankService(b, dbs.get(b), Policy.of("NONE", 0, 0)));
-        hub = new HubService(dbs.get(HUB), BANKS, () -> now, 10_000);
+        for (var h : HUBS) hub.put(h, new HubService(dbs.get(h), BANKS, () -> now, 10_000));
     }
 
     void reset(long seed, Policy policy, Map<String, Map<String, Long>> customers, double loss, double dup) {
+        safety = policy.safety();
         queue.clear(); order = 0; now = 0; cut.clear(); nodes.clear();
-        nodes.put(HUB, new Node(HUB));
+        for (var h : hubs) nodes.put(h, new Node(h));
         for (var b : BANKS) { nodes.put(b, new Node(b)); bank.get(b).reset(customers.get(b), Trial.publicKeys(customers.get(b).keySet()), policy); }
-        hub.reset(policy.kind() != Policy.Kind.NONE, policy.needsGate() && policy.safety().catchUpGate());
+        for (var h : HUBS) hub.get(h).reset(policy.kind() != Policy.Kind.NONE, policy.needsGate() && policy.safety().catchUpGate());
         net = new Random(seed * 31 + 7);
         this.loss = loss; this.dup = dup;
         for (var b : BANKS) startBankLoops(b);
-        startHubLoops();
+        for (var h : hubs) startHub(h);
     }
+
+    List<String> standinsOf(String bank) { return hub.get("H1").standinsOf(bank); }
 
     // ── 시간 ──
     void at(long t, Runnable r) { queue.add(new Event(Math.max(t, now), order++, r)); }
@@ -115,13 +125,13 @@ final class World {
         var x = nodes.get(n);
         if (x.up) return;
         x.up = true; log(n + " 켜짐");
-        if (n.equals(HUB)) { hub.recover(); startHubLoops(); } else startBankLoops(n);
+        if (hubs.contains(n)) startHub(n); else startBankLoops(n);
     }
 
     // ── 은행 동작 (BankServer와 같은 순서) ──
     private void startBankLoops(String b) {
         var s = bank.get(b);
-        String peer = hub.standinOf(b);
+        String peer = standinsOf(b).getFirst();
         every(b, 200, () -> { for (var h : BANKS) if (!h.equals(b)) {
             var batch = s.openAdvices(h);
             if (!batch.items().isEmpty()) this.<List<AdviceAck>>ask(b, h, 1000, () -> bank.get(h).applyAdvices(batch), a -> { if (a != null) s.ackAdvices(h, a); });
@@ -145,8 +155,8 @@ final class World {
         var s = bank.get(b);
         var first = direct ? s.direct(o, false) : s.debit(o, false);
         if (!first.status().equals("NEED_RECLAIM")) { reply.accept(first); return; }
-        var q = s.reclaimOf(o.pid());
-        String peer = hub.standinOf(b);
+        var q = s.reclaimOf(o, direct);
+        String peer = standinsOf(b).getFirst();
         this.<Long>ask(b, peer, PEER_TIMEOUT, () -> bank.get(peer).reclaim(q), got -> {
             if (got != null) s.applyReclaim(q, got);
             reply.accept(direct ? s.direct(o, true) : s.debit(o, true));
@@ -162,48 +172,59 @@ final class World {
                     : r.status().equals("APPROVED") ? new Reply("VIA_HOME", null) : r));
     }
 
-    // ── 중계 서버 동작 (HubServer와 같은 순서) ──
-    private void startHubLoops() {
-        for (var b : BANKS) {
-            String st = hub.standinOf(b);
-            every(HUB, BEAT, () -> this.<Boolean>ask(HUB, b, BEAT - 50, () -> true, ok -> {
-                var state = hub.state(b);
-                if (ok == null || (state != BankState.CATCHUP && state != BankState.CUTOVER)) { beat(b, ok != null, null); return; }
-                this.<Long>ask(HUB, st, BEAT - 50, () -> bank.get(st).pendingAdvices(b), n -> beat(b, true, n));
-            }));
-            every(HUB, 300, () -> hub.openCancels(b).forEach(c -> this.<Boolean>ask(HUB, b, 1000, () -> {
-                if (c.bank().equals(c.home())) bank.get(b).cancelDebit(c.pid()); else bank.get(b).cancelStandin(c.pid(), c.home());
-                return true;
-            }, ok -> { if (ok != null) hub.cancelDone(c.id()); })));
+    // ── 중계 서버 ──
+    /** HubFlow가 시키는 통신을 가상 네트워크로 보낸다. */
+    private final class Wire implements HubFlow.Out {
+        final String me;
+        Wire(String me) { this.me = me; }
+        @Override public void ping(String b, Consumer<Boolean> cb) { ask(me, b, HubServer.BEAT_TIMEOUT, () -> true, cb); }
+        @Override public void pending(String st, String home, Consumer<Long> cb) { ask(me, st, HubServer.BEAT_TIMEOUT, () -> bank.get(st).pendingAdvices(home), cb); }
+        @Override public void debit(String b, Order o, Consumer<Reply> cb) { call(me, b, HubServer.HOME_TIMEOUT, rep -> debitAt(b, o, false, rep), cb); }
+        @Override public void standin(String b, Order o, Consumer<Reply> cb) { call(me, b, HubServer.STANDIN_TIMEOUT, rep -> standinAt(b, o, rep), cb); }
+        @Override public void cancel(String b, Cancel c, Consumer<Boolean> cb) {
+            ask(me, b, 1000, () -> { if (b.equals(c.home())) bank.get(b).cancelDebit(c.pid()); else bank.get(b).cancelStandin(c.pid(), c.home()); return true; }, cb);
         }
+        @Override public void prepare(String h, Prepare q, Consumer<Promise> cb) { ask(me, h, HubServer.HUB_TIMEOUT, () -> hub.get(h).prepare(q), cb); }
+        @Override public void accept(String h, Accept q, Consumer<Accepted> cb) { ask(me, h, HubServer.HUB_TIMEOUT, () -> hub.get(h).accept(q), cb); }
+        @Override public void learn(String h, Decided d) { ask(me, h, 1000, () -> { hub.get(h).decide(d, false); return true; }, x -> { }); }
+        @Override public void cancelDone(String h, CancelDone c) { ask(me, h, 1000, () -> { hub.get(h).cancelDone(c); return true; }, x -> { }); }
+        @Override public void gate(String h, String b, Consumer<Long> cb) { ask(me, h, HubServer.BEAT_TIMEOUT, () -> flow.get(h).gateView(b), cb); }
+        @Override public void later(long ms, Runnable r) { after(nodes.get(me), ms, r); }
+        @Override public int random(int n) { return net.nextInt(n); }
+    }
+
+    /** 켤 때마다 HubFlow를 새로 만든다. 꺼지면서 메모리에 있던 것은 모두 사라졌기 때문이다. */
+    private void startHub(String h) {
+        var f = new HubFlow(h, hubs, hub.get(h), new Wire(h), safety);
+        flow.put(h, f);
+        for (var b : BANKS) {
+            every(h, HubFlow.BEAT, () -> {
+                var before = hub.get(h).state(b);
+                f.beat(b, next -> { if (before != next) { log(h + ": " + b + " 상태 " + before + " → " + next); onState.accept(new String[]{b, next.name(), h}); } });
+            });
+            every(h, 300, () -> f.sendCancels(b));
+        }
+        every(h, 1000, f::sweep);
     }
 
     Consumer<String[]> onState = x -> { };
-    private void beat(String b, boolean alive, Long pending) {
-        var before = hub.state(b);
-        var next = hub.heartbeat(b, alive, pending);
-        if (before != next) { log(b + " 상태 " + before + " → " + next); onState.accept(new String[]{b, next.name()}); }
-    }
 
-    Consumer<Order> onDecided = x -> { };
+    /**
+     * 가게가 보낸 결제. 꺼진 중계 서버에는 접속이 안 되므로 바로 다음 서버로 보낸다.
+     * 결과를 모른다는 답이 오면 다음 서버로 보내고, 답이 아예 없으면 answer는 불리지 않는다.
+     */
+    void pay(Order o, int attempt, Consumer<Answer> answer) { pay(o, Math.floorMod(o.pid().hashCode(), hubs.size()) + attempt, hubs.size(), answer); }
 
-    /** 가게가 보낸 결제. 중계 서버가 꺼져 있으면 answer는 불리지 않는다. */
-    void pay(Order o, Consumer<Step> answer) {
-        if (nodes.get(HUB).up) proceed(o, hub.accept(o), now + WAIT_LIMIT, answer);
-    }
-
-    private void proceed(Order o, Step s, long limit, Consumer<Step> answer) {
-        switch (s.next()) {
-            case DONE -> { onDecided.accept(o); answer.accept(s); }
-            case BUSY -> { }
-            case HOME -> this.<Reply>call(HUB, o.home(), HOME_TIMEOUT, rep -> debitAt(o.home(), o, false, rep),
-                    r -> proceed(o, hub.homeResult(o.pid(), r), limit, answer));
-            case STANDIN -> {
-                String st = hub.standinOf(o.home());
-                this.<Reply>call(HUB, st, STANDIN_TIMEOUT, rep -> standinAt(st, o, rep),
-                        r -> proceed(o, hub.standinResult(o.pid(), r), limit, answer));
-            }
-            case WAIT -> after(nodes.get(HUB), 50, () -> proceed(o, now > limit ? hub.giveUp(o.pid()) : hub.resume(o), limit, answer));
+    private void pay(Order o, int first, int tries, Consumer<Answer> answer) {
+        for (; tries > 0; first++, tries--) {
+            String h = hubs.get(first % hubs.size());
+            if (!nodes.get(h).up) continue;
+            int next = first + 1, left = tries - 1;
+            flow.get(h).pay(o, a -> {
+                if (a.status().equals("RETRY")) pay(o, next, left, answer);
+                else if (!a.status().equals("BUSY")) answer.accept(a);
+            });
+            return;
         }
     }
 }

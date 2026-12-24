@@ -3,7 +3,7 @@ package dev.bankroaming.sim;
 import dev.bankroaming.core.Msg.*;
 import dev.bankroaming.core.Policy;
 import dev.bankroaming.core.Sign;
-import dev.bankroaming.hub.HubService.*;
+import dev.bankroaming.hub.HubFlow.Answer;
 import java.util.*;
 
 /** 시드 하나로 만든 결제와 장애를 한 번 돌리고 장부를 검사한다. 결제와 장애는 승인 방식과 무관하게 시드로만 정해진다. */
@@ -22,7 +22,7 @@ final class Trial {
         long outageAffordableAmt, outageApprovedAmt, overdraft, maxOverdraft; int overdraftCustomers;
         double tiedPct; long recoverMsSum, recoverMsMax; int recovers;
         int directPays, directAffordable, directApproved; long attackBalance, attackLoss; String attackType;
-        int standinCount, matched, cancelled, directDeclinedTied;
+        int standinCount, matched, cancelled, directDeclinedTied, unheard, unanswered;
         List<String> violations = new ArrayList<>();
     }
 
@@ -43,7 +43,7 @@ final class Trial {
     Trial(long seed, String scenario) {
         this.seed = seed;
         this.scenario = scenario;
-        this.attack = !scenario.equals("random");
+        this.attack = !List.of("random", "hub").contains(scenario);
         var r = new Random(seed);
         for (var b : World.BANKS) {
             var m = new LinkedHashMap<String, Long>();
@@ -78,6 +78,10 @@ final class Trial {
             }
             return;
         }
+        if (scenario.equals("hub")) {
+            // 중계 서버마다 한 번씩 따로 고장 난다. 때가 겹칠 수도 있다. 한 대만 쓰는 실험에서는 첫 번째 서버의 고장만 일어난다
+            for (var h : World.HUBS) { long t = 5_000 + r.nextInt(95_000); add(t, t + 5_000 + r.nextInt(10_000), new String[]{"CRASH", "ISOLATE", "CUT_HUBS", "SLOW"}[r.nextInt(4)], h); }
+        }
         String[] types = {"CRASH", "CUT_HUB", "ISOLATE", "SLOW"};
         int n = 1 + r.nextInt(2);
         for (int i = 0; i < n; i++) {
@@ -90,7 +94,17 @@ final class Trial {
             // 대행 은행까지 같이 멈추는 경우
             if (r.nextInt(5) == 0) { long a3 = at + r.nextInt((int) len); add(a3, a3 + 2000 + r.nextInt(10_000), types[r.nextInt(3)], World.BANKS.get((World.BANKS.indexOf(v) + 1) % 3)); }
         }
-        if (r.nextInt(10) < 3) { long a = 10_000 + r.nextInt(90_000); add(a, a + 1000 + r.nextInt(3000), "CRASH", World.HUB); }
+        if (scenario.equals("hub")) return;
+        // 중계 서버 장애. 은행 장애와 겹치도록 따로 뽑는다
+        for (int i = r.nextInt(3); i > 0; i--) {
+            String h = World.HUBS.get(r.nextInt(3));
+            long a = 8_000 + r.nextInt(90_000), len = 1000 + r.nextInt(15_000);
+            String type = new String[]{"CRASH", "CRASH", "ISOLATE", "CUT_HUBS", "SLOW"}[r.nextInt(5)];
+            add(a, a + len, type, h);
+            // 두 대가 함께 꺼지면 과반이 없어 결제가 멈춘다. 그래도 장부는 맞아야 한다
+            if (r.nextInt(5) == 0) add(a + r.nextInt(1000), a + len, "CRASH", World.HUBS.get((World.HUBS.indexOf(h) + 1) % 3));
+        }
+        if (r.nextInt(4) == 0) { long a = 8_000 + r.nextInt(90_000); add(a, a + 2000 + r.nextInt(15_000), "CUT_ONE", World.BANKS.get(r.nextInt(3))); }
     }
     private void add(long a, long b, String type, String node) { if (b < LENGTH) faults.add(new Fault(a, b, type, node)); }
 
@@ -98,16 +112,18 @@ final class Trial {
         w.log(f.node + " " + f.type + (on ? " 시작" : " 끝"));
         switch (f.type) {
             case "CRASH" -> { if (on) { down[0]++; w.crash(f.node); } else if (--down[0] == 0) w.restart(f.node); }
-            case "CUT_HUB" -> w.cutLink(f.node, World.HUB, on);
-            case "ISOLATE" -> { w.cutLink(f.node, World.HUB, on); for (var b : World.BANKS) if (!b.equals(f.node)) w.cutLink(f.node, b, on); }
-            case "CUT_PEER" -> w.cutLink(f.node, w.hub.standinOf(f.node), on);
+            case "CUT_HUB", "CUT_HUBS" -> { for (var h : w.hubs) if (!h.equals(f.node)) w.cutLink(f.node, h, on); }
+            // 은행이 중계 서버 한 대와만 끊긴다. 중계 서버마다 은행 상태를 다르게 보게 된다
+            case "CUT_ONE" -> w.cutLink(f.node, w.hubs.get((int) (f.at % w.hubs.size())), on);
+            case "ISOLATE" -> { for (var n : w.nodes.keySet()) if (!n.equals(f.node)) w.cutLink(f.node, n, on); }
+            case "CUT_PEER" -> { for (var st : w.standinsOf(f.node)) w.cutLink(f.node, st, on); }
             case "SLOW" -> w.nodes.get(f.node).slow = on;
             default -> throw new IllegalStateException();
         }
     }
 
     private boolean outage(String bank, long t) {
-        return faults.stream().anyMatch(f -> f.node.equals(bank) && !f.type.equals("SLOW") && !f.type.equals("CUT_PEER") && f.at <= t && t < f.until);
+        return faults.stream().anyMatch(f -> f.node.equals(bank) && !List.of("SLOW", "CUT_PEER", "CUT_ONE").contains(f.type) && f.at <= t && t < f.until);
     }
 
     Result run(World w, Policy policy) {
@@ -125,12 +141,14 @@ final class Trial {
         var healAt = new HashMap<String, Long>();
 
         for (var f : faults) {
+            if (!w.nodes.containsKey(f.node)) continue;
             var d = down.computeIfAbsent(f.node, k -> new int[1]);
             w.at(f.at, () -> { apply(w, f, true, d); healAt.remove(f.node); });
-            w.at(f.until, () -> { apply(w, f, false, d); if (!outage(f.node, w.now) && !f.node.equals(World.HUB)) healAt.put(f.node, w.now); });
+            w.at(f.until, () -> { apply(w, f, false, d); if (!outage(f.node, w.now) && World.BANKS.contains(f.node)) healAt.put(f.node, w.now); });
         }
         w.onState = s -> {
-            if (s[1].equals("UP") && healAt.containsKey(s[0])) {
+            // 중계 서버마다 따로 판단하므로 모두가 정상으로 볼 때를 복구로 친다
+            if (s[1].equals("UP") && w.hubs.stream().allMatch(h -> !w.nodes.get(h).up || w.hub.get(h).state(s[0]).name().equals("UP")) && healAt.containsKey(s[0])) {
                 long ms = w.now - healAt.remove(s[0]);
                 out.recovers++; out.recoverMsSum += ms; out.recoverMsMax = Math.max(out.recoverMsMax, ms);
             }
@@ -151,12 +169,20 @@ final class Trial {
             } else {
                 boolean inOutage = outage(p.home, p.at);
                 // 답이 없으면 가게가 같은 번호로 다시 보낸다
-                for (int i = 0; i < 4; i++) w.at(p.at + i * 2500L, () -> {
+                for (int i = 0; i < 4; i++) { int k = i; w.at(p.at + i * 2500L, () -> {
                     if (answers.containsKey(p.pid)) return;
-                    w.pay(o, s -> settle(w, out, p, s, inOutage, truth, answers, counted));
+                    w.pay(o, k, s -> settle(w, out, p, s, inOutage, truth, answers, counted));
+                }); }
+                // 끝내 답을 못 받은 결제도 실패로 센다. 빼면 중계 서버가 멈춘 방식이 오히려 좋아 보인다
+                w.at(p.at + 16_000, () -> {
+                    if (!counted.add(p.pid)) return;
+                    boolean can = truth.get(p.customer) >= p.amount;
+                    out.unanswered++;
+                    if (inOutage) { out.outagePays++; if (can) { out.outageAffordable++; out.outageAffordableAmt += p.amount; out.falseDeclines++; } }
+                    else { out.normalPays++; if (can) out.normalAffordable++; }
                 });
                 // 답을 받은 뒤에 또 보내는 중복 요청
-                if (p.amount % 700 == 0) w.at(p.at + 9000, () -> w.pay(o, s -> settle(w, out, p, s, inOutage, truth, answers, counted)));
+                if (p.amount % 700 == 0) w.at(p.at + 9000, () -> w.pay(o, 4, s -> settle(w, out, p, s, inOutage, truth, answers, counted)));
             }
         }
         if (attack) addAttacks(w, out, truth, answers);
@@ -194,7 +220,7 @@ final class Trial {
             w.at(before ? f.at - (scenario.equals("reorder") ? 10_000 : gapMs()) - 20 : at, () -> { all[0] = truth.get(c); out.attackBalance += all[0]; });
             for (int k = 0; k < 5; k++) {
                 String pid = "x" + c + "-" + k;
-                w.at(at + r.nextInt(400), () -> w.pay(signed(pid, f.node, c, all[0] / 5), s -> {
+                w.at(at + r.nextInt(400), () -> w.pay(signed(pid, f.node, c, all[0] / 5), 0, s -> {
                     if (answers.putIfAbsent(pid, s.status()) == null && s.status().equals("APPROVED")) truth.merge(c, -(all[0] / 5), Long::sum);
                 }));
             }
@@ -202,7 +228,7 @@ final class Trial {
                 String pid = "y" + c + "-" + k;
                 long when = scenario.equals("reorder") ? f.at - 10_000 + k * 1000L : before ? f.at - gapMs() + k * 5L : scenario.equals("relink") ? f.until + 1500 + k * 500L : (crash ? f.until + 20 : at) + k * 150L + r.nextInt(50);
                 if (scenario.equals("relink")) {
-                    w.at(when, () -> w.pay(signed(pid, f.node, c, all[0] / 5), s -> {
+                    w.at(when, () -> w.pay(signed(pid, f.node, c, all[0] / 5), 0, s -> {
                         if (answers.putIfAbsent(pid, s.status()) == null && s.status().equals("APPROVED")) truth.merge(c, -(all[0] / 5), Long::sum);
                     }));
                 } else w.at(when, () -> w.debitAt(f.node, signed(pid, f.node, c, all[0] / 5), true, s -> {
@@ -223,7 +249,7 @@ final class Trial {
         return new Order(pid, home, customer, amount, Sign.sign(key(customer).getPrivate(), Order.text(pid, home, customer, amount)));
     }
 
-    private void settle(World w, Result out, Pay p, Step s, boolean inOutage, Map<String, Long> truth, Map<String, String> answers, Set<String> counted) {
+    private void settle(World w, Result out, Pay p, Answer s, boolean inOutage, Map<String, Long> truth, Map<String, String> answers, Set<String> counted) {
         String before = answers.putIfAbsent(p.pid, s.status());
         if (before != null && !before.equals(s.status())) out.violations.add("ANSWER_CHANGED " + p.pid);
         if (!counted.add(p.pid)) return;

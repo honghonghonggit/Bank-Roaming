@@ -17,7 +17,7 @@ import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 public final class SimMain {
     private static String only = "";
 
-    private record Job(String label, long seed, Policy policy) {}
+    private record Job(String label, long seed, Policy policy, int hubs) {}
 
     public static void main(String[] args) throws Exception {
         var opt = new HashMap<String, String>();
@@ -31,6 +31,7 @@ public final class SimMain {
 
         if (mode.equals("replay")) {
             var w = world(0);
+            w.hubs = World.HUBS.subList(0, hubsOf("", opt));
             w.trace = new StringBuilder();
             var t = new Trial(from, opt.getOrDefault("kind", "random"));
             t.faults.forEach(f -> System.out.println(f));
@@ -41,7 +42,7 @@ public final class SimMain {
         }
 
         var jobs = new ArrayList<Job>();
-        for (long s = from; s <= to; s++) for (var e : plan(mode).entrySet()) if (e.getKey().startsWith(only)) jobs.add(new Job(e.getKey(), s, e.getValue()));
+        for (long s = from; s <= to; s++) for (var e : plan(mode).entrySet()) if (e.getKey().startsWith(only)) jobs.add(new Job(e.getKey(), s, e.getValue(), hubsOf(e.getKey(), opt)));
         var next = new AtomicInteger();
         var results = new Trial.Result[jobs.size()];
         long start = System.currentTimeMillis();
@@ -53,6 +54,7 @@ public final class SimMain {
                     var w = world(id);
                     for (int j; (j = next.getAndIncrement()) < jobs.size(); ) {
                         var job = jobs.get(j);
+                        w.hubs = World.HUBS.subList(0, job.hubs);
                         try { results[j] = new Trial(job.seed, kindOf(mode)).run(w, job.policy); }
                         catch (RuntimeException e) { throw new IllegalStateException(job.toString(), e); }
                         if ((j + 1) % 500 == 0) System.out.printf("%d/%d (%ds)%n", j + 1, jobs.size(), (System.currentTimeMillis() - start) / 1000);
@@ -86,12 +88,17 @@ public final class SimMain {
         bad.forEach((k, v) -> System.out.println(k + " 위반 " + v.size() + "회, 예: " + v.subList(0, Math.min(4, v.size()))));
     }
 
-    private static String kindOf(String mode) { return List.of("attack", "gap", "reorder", "relink").contains(mode) ? mode : "random"; }
+    /** 이름표 앞의 "중계 1대"가 중계 서버 수를 정한다. */
+    private static int hubsOf(String label, Map<String, String> opt) {
+        return label.startsWith("중계 ") ? label.charAt(3) - '0' : Integer.parseInt(opt.getOrDefault("hubs", "3"));
+    }
+
+    private static String kindOf(String mode) { return List.of("attack", "gap", "reorder", "relink", "hub").contains(mode) ? mode : "random"; }
 
     private static Policy policy(String kind, Map<String, String> o) {
         var s = o.getOrDefault("off", "");
         return Policy.of(kind, Integer.parseInt(o.getOrDefault("pct", kind.equals("RESERVED") ? "30" : kind.equals("ESCROW") ? "50" : "15")), Long.parseLong(o.getOrDefault("cap", kind.equals("ESCROW") ? "100000" : "50000")))
-                .with(new Safety(!s.equals("match"), !s.equals("tombstone"), !s.equals("gate"), !s.equals("version")));
+                .with(Safety.ON.without(s));
     }
 
     private static Map<String, Policy> plan(String mode) {
@@ -130,11 +137,18 @@ public final class SimMain {
                 for (var k : new String[]{"RESERVED", "SNAPSHOT", "HYBRID", "ESCROW"}) {
                     var p = policy(k, Map.of());
                     m.put(k + "/전부 켬", p);
-                    m.put(k + "/짝 맞추기 끔", p.with(new Safety(false, true, true, true)));
-                    m.put(k + "/취소 표시 끔", p.with(new Safety(true, false, true, true)));
-                    m.put(k + "/반영 후 재개 끔", p.with(new Safety(true, true, false, true)));
-                    m.put(k + "/잔액 번호 확인 끔", p.with(new Safety(true, true, true, false)));
+                    m.put(k + "/짝 맞추기 끔", p.with(Safety.ON.without("match")));
+                    m.put(k + "/취소 표시 끔", p.with(Safety.ON.without("tombstone")));
+                    m.put(k + "/반영 후 재개 끔", p.with(Safety.ON.without("gate")));
+                    m.put(k + "/잔액 번호 확인 끔", p.with(Safety.ON.without("version")));
                 }
+            }
+            case "hub" -> {
+                var p = policy("ESCROW", Map.of());
+                m.put("중계 1대", p);
+                m.put("중계 3대", p);
+                m.put("중계 3대/과반 확인 끔", p.with(Safety.ON.without("quorum")));
+                m.put("중계 3대/이어받을 때 취소 끔", p.with(Safety.ON.without("takeover")));
             }
             default -> throw new IllegalArgumentException(mode);
         }
@@ -145,14 +159,14 @@ public final class SimMain {
         String base = System.getenv().getOrDefault("SIM_DB", "jdbc:postgresql://localhost:5432/roaming_sim");
         String user = System.getenv().getOrDefault("DB_USER", "roaming"), pw = System.getenv().getOrDefault("DB_PASSWORD", "roaming");
         var dbs = new HashMap<String, Db>();
-        for (var n : List.of("A", "B", "C", World.HUB)) {
+        for (var n : List.of("A", "B", "C", "H1", "H2", "H3")) {
             String schema = "w" + worker + "_" + n.toLowerCase();
             var admin = new SingleConnectionDataSource(base, user, pw, true);
             org.springframework.jdbc.core.simple.JdbcClient.create(admin).sql("drop schema if exists " + schema + " cascade").update();
             org.springframework.jdbc.core.simple.JdbcClient.create(admin).sql("create schema " + schema).update();
             admin.destroy();
             dbs.put(n, new Db(new SingleConnectionDataSource(base + "?currentSchema=" + schema + "&options=-csynchronous_commit%3Doff", user, pw, true),
-                    n.equals(World.HUB) ? "hub.sql" : "bank.sql"));
+                    World.HUBS.contains(n) ? "hub.sql" : "bank.sql"));
         }
         return new World(dbs);
     }

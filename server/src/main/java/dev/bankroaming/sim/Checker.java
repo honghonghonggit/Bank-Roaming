@@ -12,19 +12,25 @@ final class Checker {
             var db = w.bank.get(b).db();
             if (db.num("select (select count(*) from advice where not acked) + (select count(*) from grant_out where not acked) + (select count(*) from reclaim where got is null)") > 0) return false;
         }
-        var h = w.hub.db();
-        return h.num("select (select count(*) from payment where state in ('HOME','STANDIN','WAIT')) + (select count(*) from cancel_out where not done) + (select count(*) from bank_status where state <> 'UP')") == 0;
+        for (var h : w.hubs) if (w.hub.get(h).db().num("select (select count(*) from payment where not decided) + (select count(*) from cancel_out where not done) + (select count(*) from bank_status where state <> 'UP')") > 0) return false;
+        return true;
     }
 
-    private record Final(String home, String state, String authorizer, long amount) {}
+    private record Final(String home, String state, String authorizer, long amount, String customer) {}
 
     static void check(World w, Policy policy, Map<String, Long> truth, Map<String, String> answers, Trial.Result out) {
         var bad = out.violations;
         var fin = new HashMap<String, Final>();
-        w.hub.db().sql.sql("select pid, home, state, authorizer, amount from payment").query((r) -> {
-            fin.put(r.getString(1), new Final(r.getString(2), r.getString(3), r.getString(4), r.getLong(5)));
+        for (var h : w.hubs) w.hub.get(h).db().sql.sql("select pid, home, status, authorizer, amount, customer from payment where decided").query(r -> {
+            var f = new Final(r.getString(2), r.getString(3), r.getString(4), r.getLong(5), r.getString(6));
+            // 중계 서버끼리 확정한 결과가 다르면 안 된다. 이 검사가 여러 대로 늘린 이유 전부다.
+            var before = fin.putIfAbsent(r.getString(1), f);
+            if (before != null && !before.equals(f)) bad.add("SPLIT_DECISION " + r.getString(1) + " " + before + " / " + f);
         });
-        answers.forEach((pid, a) -> { if (!fin.get(pid).state.equals(a)) bad.add("ANSWER_MISMATCH " + pid); });
+        answers.forEach((pid, a) -> { if (!fin.containsKey(pid) || !fin.get(pid).state.equals(a)) bad.add("ANSWER_MISMATCH " + pid); });
+
+        // 가게가 끝내 답을 못 들었지만 승인으로 확정된 결제. 가게가 나중에 번호로 조회하면 알게 되므로 돈이 빠진 것이 맞다.
+        fin.forEach((pid, f) -> { if (f.state.equals("APPROVED") && !answers.containsKey(pid)) { out.unheard++; truth.merge(f.customer, -f.amount, Long::sum); } });
 
         for (var b : World.BANKS) {
             var db = w.bank.get(b).db();
@@ -61,13 +67,13 @@ final class Checker {
                     boolean moved = got.equals("DEBITED") || got.equals("STANDIN");
                     if (ok ? !got.equals(want) : moved) bad.add("STATE " + e.getKey() + " 확정 " + f.state + "/" + f.authorizer + " 장부 " + got);
                 }
-                if (w.hub.standinOf(f.home).equals(b) && "APPROVED".equals(stand.get(e.getKey())) != (ok && b.equals(f.authorizer)))
+                if (!f.home.equals(b) && "APPROVED".equals(stand.get(e.getKey())) != (ok && b.equals(f.authorizer)))
                     bad.add("STANDIN_STATE " + e.getKey() + " 확정 " + f.state + "/" + f.authorizer + " 대행 " + stand.get(e.getKey()));
             }
             long clearing = db.num("select coalesce(sum(amount),0) from entry where account = 'CLEARING'");
             if (clearing != owed) bad.add("CLEARING " + b + " 가게에 줄 돈 " + owed + " 장부 " + clearing);
 
-            String peer = w.hub.standinOf(b);
+            String peer = w.standinsOf(b).getFirst();
             var pdb = w.bank.get(peer).db();
             long dueTo = db.num("select coalesce(sum(amount),0) from entry where account = ?", "DUE_TO:" + peer);
             long dueFrom = pdb.num("select coalesce(sum(amount),0) from entry where account = ?", "DUE_FROM:" + b);

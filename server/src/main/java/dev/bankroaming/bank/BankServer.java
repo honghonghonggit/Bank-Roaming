@@ -21,9 +21,9 @@ public class BankServer {
     private final Net net;
     private final boolean dev;
 
-    BankServer(DataSource ds, JsonMapper json, @Value("${roaming.bank-id}") String id, @Value("${roaming.banks}") String banks, @Value("${roaming.key-dir}") String keyDir, @Value("${roaming.dev}") boolean dev) {
+    BankServer(DataSource ds, JsonMapper json, @Value("${roaming.bank-id}") String id, @Value("${roaming.banks}") String banks, @Value("${roaming.hubs}") String hubs, @Value("${roaming.key-dir}") String keyDir, @Value("${roaming.dev}") boolean dev) {
         bank = new BankService(id, new Db(ds, "bank.sql"), Policy.of("ESCROW", 50, 200_000));
-        net = new Net(id, banks, keyDir, json);
+        net = new Net(id, banks, hubs, keyDir, json);
         this.dev = dev;
     }
 
@@ -54,7 +54,7 @@ public class BankServer {
     private Reply withdraw(Order o, boolean direct) {
         var first = direct ? bank.direct(o, false) : bank.debit(o, false);
         if (!first.status().equals("NEED_RECLAIM")) return first;
-        reclaim(bank.reclaimOf(o.pid()));
+        reclaim(bank.reclaimOf(o, direct));
         return direct ? bank.direct(o, true) : bank.debit(o, true);
     }
 

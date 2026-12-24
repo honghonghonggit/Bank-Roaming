@@ -5,6 +5,7 @@
 import base64, csv, hashlib, json, sys, time, urllib.error, urllib.request
 from cryptography.hazmat.primitives import serialization as ser
 from cluster import BANKS, KEYS, PORT, ROOT, Cluster, _open, customer_key, http, order, sign
+from cluster import pay as send_pay
 
 START = 1_000_000
 
@@ -28,7 +29,7 @@ def send(to, path, body, signer=None, claim=None, age=0, tamper=None):
 
 
 def pay(o):
-    return (http("HUB", "/payments", o, 8) or {}).get("status")
+    return (send_pay(o) or {}).get("status")
 
 
 def balance(bank, customer):
@@ -71,7 +72,7 @@ def pretend_other_bank(i, c):
 
 def bank_as_hub(i, c):
     o = order(f"h{i}", "A", c, 1000); pay(o)
-    send("A", "/hub/cancel", {"pid": o["pid"], "home": "A"}, "B", claim="HUB"); return -1000
+    send("A", "/hub/cancel", {"pid": o["pid"], "home": "A"}, "B", claim="H1"); return -1000
 
 def invented_advice(i, c):
     # 진짜 B은행이 자기 키로 서명했지만 고객은 결제한 적이 없다

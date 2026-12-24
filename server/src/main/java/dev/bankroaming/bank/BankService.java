@@ -5,6 +5,7 @@ import dev.bankroaming.core.Msg.*;
 import dev.bankroaming.core.Policy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * 은행 한 곳의 장부 규칙. 메서드 하나가 트랜잭션 하나이고 네트워크 호출은 하지 않는다.
@@ -38,8 +39,9 @@ public class BankService {
     private Reply withdraw(Order o, String via, String to, boolean lastTry) {
         // 상태를 남기기 전에 확인한다. 가짜 요청이 결제 번호를 먼저 차지해 진짜 결제를 막지 못하게 한다.
         if (!o.home().equals(id) || !o.signedBy(keyOf(o.customer()))) return Reply.no("BAD_SIGNATURE");
+        String pid = keyFor(o, via);
         return db.tx(() -> {
-            var p = lockPayment(o.pid());
+            var p = lockPayment(pid);
             // 이미 승인된 번호에 금액만 바꿔 "승인됨"이라는 답을 받아 가지 못하게 한다.
             if (p.customer != null && (!p.customer.equals(o.customer()) || p.amount != o.amount())) return Reply.no("PID_REUSED");
             switch (p.state) {
@@ -54,21 +56,27 @@ public class BankService {
             var a = lockAccount(o.customer());
             if (a.balance - a.held >= o.amount()) {
                 change(o.customer(), -o.amount(), 0);
-                post(o.pid(), via, o.customer(), to, o.amount());
-                savePayment(o.pid(), o.customer(), o.amount(), 0, via, "DEBITED");
+                post(pid, via, o.customer(), to, o.amount());
+                savePayment(pid, o.customer(), o.amount(), via, to, true, "DEBITED");
                 return Reply.ok();
             }
             if (a.balance >= o.amount() && !lastTry) {
                 // 돈은 있는데 일부가 대행 한도로 묶여 있다. 모자란 만큼 돌려받는 요청을 남긴다.
                 long want = o.amount() - (a.balance - a.held);
                 db.sql.sql("insert into reclaim(rid, customer, want) values (?,?,?) on conflict do nothing")
-                        .params(o.pid(), o.customer(), want).update();
+                        .params(pid, o.customer(), want).update();
                 return new Reply("NEED_RECLAIM", null);
             }
-            savePayment(o.pid(), o.customer(), o.amount(), 0, via, "DECLINED");
+            savePayment(pid, o.customer(), o.amount(), via, null, false, "DECLINED");
             return Reply.no(a.balance < o.amount() ? "INSUFFICIENT" : "TIED");
         });
     }
+
+    /**
+     * 창구 출금은 결제와 번호 공간을 나눈다. 같이 쓰면 창구에서 찾은 돈의 번호로 가게에서 결제했을 때
+     * "이미 뺐다"고 답하게 되어, 돈은 한 번 빠지고 현금과 물건을 모두 가져간다.
+     */
+    private static String keyFor(Order o, String via) { return via.equals("DIRECT") ? "direct:" + o.pid() : o.pid(); }
 
     public void deposit(String pid, String customer, long amount) {
         db.run(() -> {
@@ -76,39 +84,43 @@ public class BankService {
             lockAccount(customer);
             change(customer, amount, 0);
             post(pid, "DEPOSIT", "CASH", customer, amount);
-            savePayment(pid, customer, amount, 0, "DEPOSIT", "DEPOSITED");
+            savePayment(pid, customer, amount, "DEPOSIT", null, false, "DEPOSITED");
         });
     }
 
     /** 중계 서버가 거절로 확정한 결제를 취소한다. 결제가 아직 도착하지 않았어도 표시를 남긴다. */
     public void cancelDebit(String pid) {
-        db.run(() -> cancelLocked(lockPayment(pid), pid, null));
+        db.run(() -> {
+            var p = lockPayment(pid);
+            if (p.state.equals("NEW") && !policy.safety().tombstone()) { db.sql.sql("delete from payment where pid=?").param(pid).update(); return; }
+            db.sql.sql("update payment set dead = true, state = 'CANCELLED' where pid=?").param(pid).update();
+            settle(pid);
+        });
     }
 
-    private void cancelLocked(PaymentRow p, String pid, String standinBank) {
-        switch (p.state) {
-            // 우리가 직접 뺀 돈은 중계 서버의 취소로만 되돌린다. 다른 은행이 취소로 우리 고객에게 돈을 돌려주게 할 수 없다.
-            case "DEBITED" -> {
-                if (standinBank != null) return;
-                lockAccount(p.customer);
-                change(p.customer, p.amount, 0);
-                post(pid, "CANCEL", "CLEARING", p.customer, p.amount);
-                setState(pid, "CANCELLED");
-            }
-            case "STANDIN" -> {
-                if (standinBank != null && !standinBank.equals(p.via)) return;
-                // 대행 은행은 쓴 한도를 되살리므로 우리도 같은 금액을 다시 묶어 둔다.
-                lockAccount(p.customer);
-                change(p.customer, p.amount, p.quota);
-                post(pid, "CANCEL", "DUE_TO:" + p.via, p.customer, p.amount);
-                setState(pid, "CANCELLED");
-            }
-            case "NEW", "DECLINED" -> {
-                if (policy.safety().tombstone()) setState(pid, "CANCELLED");
-                else db.sql.sql("delete from payment where pid=? and state='NEW'").param(pid).update();
-            }
-            default -> { }
+    /**
+     * 결제 한 건의 돈이 지금 어디로 가 있어야 하는지 정하고, 장부가 다르면 옮긴다.
+     * 우리가 뺀 사실, 대행 은행들의 승인과 취소, 중계 서버의 취소가 어떤 순서로 와도 마지막 모습이 같아야 한다.
+     * 그래서 메시지마다 따로 처리하지 않고, 지금까지 알게 된 사실만 보고 다시 계산한다.
+     *  - 중계 서버가 취소했으면 고객에게 돌려준다.
+     *  - 살아 있는 대행이 있으면 그 은행에 줄 돈이다. 여러 곳이면 먼저 온 곳에 두고, 취소되면 다음 곳으로 옮긴다.
+     *  - 대행이 없고 우리가 뺐으면 가게에 줄 돈이다.
+     */
+    private void settle(String pid) {
+        var p = lockPayment(pid);
+        String to = p.dead ? null : db.sql.sql("select 'DUE_TO:' || bank from claim where pid=? and state='OPEN' order by seq limit 1").param(pid)
+                .query(String.class).optional().orElse(p.self ? "CLEARING" : null);
+        String state = to == null ? "CANCELLED" : to.equals("CLEARING") ? "DEBITED" : "STANDIN";
+        if (!Objects.equals(to, p.paidTo)) {
+            // 우리도 이미 뺀 결제의 대행 결과가 오면 고객에게서 또 빼지 않고 줄 곳만 바꾼다.
+            boolean match = p.paidTo != null && to != null;
+            boolean twice = match && p.paidTo.equals("CLEARING") && !policy.safety().matchOriginal();
+            String from = p.paidTo == null || twice ? p.customer : p.paidTo;
+            // 잔액이 모자라도 반영한다. 가게에는 이미 지급됐으므로 마이너스 잔액이 실제 손실이다.
+            change(p.customer, to == null ? p.amount : p.paidTo == null || twice ? -p.amount : 0, 0);
+            post(pid, to == null ? "CANCEL" : match ? "MATCH" : "STANDIN", from, to == null ? p.customer : to, p.amount);
         }
+        db.sql.sql("update payment set paid_to=?, state=? where pid=?").params(to, state, pid).update();
     }
 
     // ───────────── 복구 뒤 대행 결과 반영 ─────────────
@@ -122,34 +134,22 @@ public class BankService {
 
     private AdviceAck applyOne(String from, Advice ad) {
         // 대행 은행의 말만 믿고 고객 돈을 빼지 않는다. 고객이 서명한 결제일 때만 반영하고, 아니면 분쟁으로 남긴다.
-        boolean genuine = new Order(ad.pid(), id, ad.customer(), ad.amount(), ad.sig()).signedBy(keyOf(ad.customer()));
+        var p = lockPayment(ad.pid());
+        boolean genuine = (p.customer == null || p.customer.equals(ad.customer()) && p.amount == ad.amount()) && new Order(ad.pid(), id, ad.customer(), ad.amount(), ad.sig()).signedBy(keyOf(ad.customer()));
         if (!genuine) {
             db.sql.sql("insert into dispute(pid, bank, customer, amount) values (?,?,?,?)").params(ad.pid(), from, ad.customer(), ad.amount()).update();
             var a = lockAccount(ad.customer());
             return new AdviceAck(ad.seq(), ad.customer(), a == null ? 0 : a.balance - a.held, a == null ? 0 : a.version);
         }
-        var p = lockPayment(ad.pid());
-        if (ad.kind().equals("CANCEL")) {
-            cancelLocked(p, ad.pid(), from);
-        } else {
-            switch (p.state) {
-                case "STANDIN", "CANCELLED" -> { }
-                case "DEBITED" -> {
-                    // 응답만 늦었을 뿐 우리도 이미 돈을 뺐다. 고객에게서 또 빼지 않고 줄 곳만 대행 은행으로 바꾼다.
-                    lockAccount(ad.customer());
-                    boolean match = policy.safety().matchOriginal();
-                    change(ad.customer(), match ? 0 : -ad.amount(), -ad.quota());
-                    post(ad.pid(), "MATCH", match ? "CLEARING" : ad.customer(), "DUE_TO:" + from, ad.amount());
-                    savePayment(ad.pid(), ad.customer(), ad.amount(), ad.quota(), from, "STANDIN");
-                }
-                default -> {
-                    // 잔액이 모자라도 반영한다. 가게에는 이미 지급됐으므로 마이너스 잔액이 실제 손실이다.
-                    lockAccount(ad.customer());
-                    change(ad.customer(), -ad.amount(), -ad.quota());
-                    post(ad.pid(), "STANDIN", ad.customer(), "DUE_TO:" + from, ad.amount());
-                    savePayment(ad.pid(), ad.customer(), ad.amount(), ad.quota(), from, "STANDIN");
-                }
-            }
+        lockAccount(ad.customer());
+        if (p.customer == null) savePayment(ad.pid(), ad.customer(), ad.amount(), from, null, false, p.state);
+        // 쓴 한도는 누가 돈을 내게 되는지와 상관없이 그 은행의 승인과 취소만 따라간다.
+        int changed = ad.kind().equals("CANCEL")
+                ? db.sql.sql("update claim set state='CANCELLED' where pid=? and bank=? and state='OPEN'").params(ad.pid(), from).update()
+                : db.sql.sql("insert into claim(pid, bank, state) values (?,?,'OPEN') on conflict do nothing").params(ad.pid(), from).update();
+        if (changed == 1) {
+            change(ad.customer(), 0, ad.kind().equals("CANCEL") ? ad.quota() : -ad.quota());
+            settle(ad.pid());
         }
         var a = lockAccount(ad.customer());
         return new AdviceAck(ad.seq(), ad.customer(), a.balance - a.held, a.version);
@@ -218,7 +218,8 @@ public class BankService {
                 .query((r, n) -> new Reclaim(id, r.getString(1), r.getString(2), r.getLong(3))).list();
     }
 
-    public Reclaim reclaimOf(String rid) {
+    public Reclaim reclaimOf(Order o, boolean direct) {
+        String rid = keyFor(o, direct ? "DIRECT" : "HUB");
         return db.sql.sql("select rid, customer, want from reclaim where rid = ?").param(rid)
                 .query((r, n) -> new Reclaim(id, r.getString(1), r.getString(2), r.getLong(3))).single();
     }
@@ -373,13 +374,13 @@ public class BankService {
 
     // ───────────── 공통 ─────────────
 
-    private record PaymentRow(String state, String customer, long amount, long quota, String via) {}
+    private record PaymentRow(String state, String customer, long amount, String paidTo, boolean self, boolean dead) {}
     private record AccountRow(long balance, long held, long version) {}
 
     private PaymentRow lockPayment(String pid) {
         db.sql.sql("insert into payment(pid, state) values (?, 'NEW') on conflict do nothing").param(pid).update();
-        return db.sql.sql("select state, customer, amount, quota, via from payment where pid = ? for update").param(pid)
-                .query((r, n) -> new PaymentRow(r.getString(1), r.getString(2), r.getLong(3), r.getLong(4), r.getString(5))).single();
+        return db.sql.sql("select state, customer, amount, paid_to, self, dead from payment where pid = ? for update").param(pid)
+                .query((r, n) -> new PaymentRow(r.getString(1), r.getString(2), r.getLong(3), r.getString(4), r.getBoolean(5), r.getBoolean(6))).single();
     }
 
     private AccountRow lockAccount(String customer) {
@@ -393,13 +394,9 @@ public class BankService {
               min_balance = least(min_balance, balance + ?) where id = ?""").params(dBalance, dHeld, dBalance, customer).update();
     }
 
-    private void savePayment(String pid, String customer, long amount, long quota, String via, String state) {
-        db.sql.sql("update payment set customer=?, amount=?, quota=?, via=?, state=? where pid=?")
-                .params(customer, amount, quota, via, state, pid).update();
-    }
-
-    private void setState(String pid, String state) {
-        db.sql.sql("update payment set state=? where pid=?").params(state, pid).update();
+    private void savePayment(String pid, String customer, long amount, String via, String paidTo, boolean self, String state) {
+        db.sql.sql("update payment set customer=?, amount=?, via=?, paid_to=?, self=?, state=? where pid=?")
+                .params(customer, amount, via, paidTo, self, state, pid).update();
     }
 
     private void post(String pid, String kind, String from, String to, long amount) {
@@ -411,7 +408,7 @@ public class BankService {
     public void reset(java.util.Map<String, Long> customers, java.util.Map<String, String> keys, Policy newPolicy) {
         policy = newPolicy;
         db.run(() -> {
-            db.sql.sql("truncate account, entry, payment, reclaim, grant_out, right_in, standin, advice, grant_in, reclaim_in, dispute restart identity").update();
+            db.sql.sql("truncate account, entry, payment, claim, reclaim, grant_out, right_in, standin, advice, grant_in, reclaim_in, dispute restart identity").update();
             customers.forEach((c, b) -> {
                 db.sql.sql("insert into account(id, balance, min_balance, pubkey) values (?,?,?,?)").params(c, b, b, keys.get(c)).update();
                 post("open-" + c, "OPEN", "CASH", c, b);

@@ -30,17 +30,26 @@ public final class Net {
     /** 실험용. 여기 든 상대와는 양방향으로 연락이 끊긴 것처럼 행동한다. */
     public final Set<String> blocked = ConcurrentHashMap.newKeySet();
 
-    public Net(String self, String banks, String keyDir, JsonMapper json) {
+    private final List<String> banks, hubs;
+
+    public Net(String self, String banks, String hubs, String keyDir, JsonMapper json) {
         this.self = self;
         this.json = json;
-        for (var b : banks.split(",")) urls.put(b.substring(0, b.indexOf('=')), b.substring(b.indexOf('=') + 1));
+        this.banks = addresses(banks);
+        this.hubs = addresses(hubs);
         key = Sign.privateKey(Path.of(keyDir), self);
         for (var n : urls.keySet()) publicKeys.put(n, Sign.publicKey(Path.of(keyDir), n));
-        publicKeys.put("HUB", Sign.publicKey(Path.of(keyDir), "HUB"));
     }
 
-    public List<String> banks() { return List.copyOf(urls.keySet()); }
-    public String next(String bank) { var l = banks(); return l.get((l.indexOf(bank) + 1) % l.size()); }
+    private List<String> addresses(String list) {
+        var names = new ArrayList<String>();
+        for (var b : list.split(",")) { names.add(b.substring(0, b.indexOf('='))); urls.put(names.getLast(), b.substring(b.indexOf('=') + 1)); }
+        return List.copyOf(names);
+    }
+
+    public List<String> banks() { return banks; }
+    public List<String> hubs() { return hubs; }
+    public String next(String bank) { return banks.get((banks.indexOf(bank) + 1) % banks.size()); }
 
     private static String requestText(String from, String to, String path, String time, byte[] body) {
         return String.join("|", "req", from, to, path, time, Sign.hash(body));
@@ -69,15 +78,15 @@ public final class Net {
         }
     }
 
-    /** /hub/는 중계 서버만, /peer/는 다른 은행만 부를 수 있게 한다. */
+    /** /hub/와 /hubs/는 중계 서버만, /peer/는 다른 은행만 부를 수 있게 한다. */
     public OncePerRequestFilter guard() {
         return new OncePerRequestFilter() {
             @Override protected void doFilterInternal(HttpServletRequest q, HttpServletResponse s, FilterChain c) throws IOException, ServletException {
                 String path = q.getRequestURI();
-                if (!path.startsWith("/hub/") && !path.startsWith("/peer/")) { c.doFilter(q, s); return; }
+                if (!path.startsWith("/hub/") && !path.startsWith("/hubs/") && !path.startsWith("/peer/")) { c.doFilter(q, s); return; }
                 String from = q.getHeader("X-From"), time = q.getHeader("X-Time"), sig = q.getHeader("X-Sig");
                 byte[] body = q.getInputStream().readAllBytes();
-                boolean role = path.startsWith("/hub/") ? "HUB".equals(from) : urls.containsKey(String.valueOf(from)) && !from.equals(self);
+                boolean role = from != null && !from.equals(self) && (path.startsWith("/peer/") ? banks : hubs).contains(from);
                 if (!role || !fresh(time) || !Sign.ok(publicKeys.get(from), requestText(from, self, path, time, body), sig)) { s.setStatus(401); return; }
                 if (blocked.contains(from)) {
                     try { Thread.sleep(1500); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }

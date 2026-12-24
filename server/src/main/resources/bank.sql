@@ -13,8 +13,14 @@ create table if not exists entry (                    -- 복식부기 분개. �
   pid text not null, kind text not null, account text not null, amount bigint not null
 );
 create table if not exists payment (                  -- 우리 고객의 결제. 우리가 뺐든 대행됐든 한 줄
-  pid text primary key, customer text, amount bigint, quota bigint not null default 0,
-  via text, state text not null                       -- NEW, DEBITED, DECLINED, STANDIN, CANCELLED
+  pid text primary key, customer text, amount bigint, via text,
+  paid_to text,                                       -- 고객 돈이 지금 가 있는 계정. 비어 있으면 고객에게 있다
+  self boolean not null default false,                -- 우리가 직접 뺀 적이 있다
+  dead boolean not null default false,                -- 중계 서버가 거절로 확정했다
+  state text not null                                 -- NEW, DEBITED, DECLINED, STANDIN, CANCELLED
+);
+create table if not exists claim (                    -- 다른 은행이 "내가 대신 냈다"고 알려 온 것
+  pid text, bank text, state text not null, seq bigserial, primary key (pid, bank)
 );
 create table if not exists reclaim (                  -- 떼어 준 한도를 돌려받는 요청
   rid text primary key, customer text not null, want bigint not null, got bigint
