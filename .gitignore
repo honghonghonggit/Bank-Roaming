@@ -1,0 +1,5 @@
+target/
+*.log
+.run/
+__pycache__/
+.env

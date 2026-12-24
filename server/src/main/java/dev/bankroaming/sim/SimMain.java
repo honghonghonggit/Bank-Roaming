@@ -1,0 +1,141 @@
+package dev.bankroaming.sim;
+
+import dev.bankroaming.core.Db;
+import dev.bankroaming.core.Policy;
+import dev.bankroaming.core.Policy.Safety;
+import java.io.PrintWriter;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+
+/**
+ * 사용법: sim 모드=main|sweep|ablation|replay 시드=1..1000 작업=4 결과=../results
+ * replay는 시드 하나를 자세한 기록과 함께 다시 돌린다.
+ */
+public final class SimMain {
+    private record Job(String label, long seed, Policy policy) {}
+
+    public static void main(String[] args) throws Exception {
+        var opt = new HashMap<String, String>();
+        for (var a : args) if (a.contains("=")) opt.put(a.substring(0, a.indexOf('=')), a.substring(a.indexOf('=') + 1));
+        String mode = opt.getOrDefault("mode", "main");
+        String[] range = opt.getOrDefault("seeds", "1..20").split("\\.\\.");
+        long from = Long.parseLong(range[0]), to = Long.parseLong(range[range.length - 1]);
+        int workers = Integer.parseInt(opt.getOrDefault("workers", "4"));
+
+        if (mode.equals("replay")) {
+            var w = world(0);
+            w.trace = new StringBuilder();
+            var t = new Trial(from, opt.containsKey("attack"));
+            t.faults.forEach(f -> System.out.println(f));
+            var r = t.run(w, policy(opt.getOrDefault("policy", "HYBRID"), opt));
+            System.out.print(w.trace);
+            r.violations.forEach(System.out::println);
+            return;
+        }
+
+        var jobs = new ArrayList<Job>();
+        for (long s = from; s <= to; s++) for (var e : plan(mode).entrySet()) jobs.add(new Job(e.getKey(), s, e.getValue()));
+        var next = new AtomicInteger();
+        var results = new Trial.Result[jobs.size()];
+        long start = System.currentTimeMillis();
+        try (var pool = Executors.newFixedThreadPool(workers)) {
+            var fs = new ArrayList<Future<?>>();
+            for (int i = 0; i < workers; i++) {
+                int id = i;
+                fs.add(pool.submit(() -> {
+                    var w = world(id);
+                    for (int j; (j = next.getAndIncrement()) < jobs.size(); ) {
+                        var job = jobs.get(j);
+                        try { results[j] = new Trial(job.seed, mode.equals("attack")).run(w, job.policy); }
+                        catch (RuntimeException e) { throw new IllegalStateException(job.toString(), e); }
+                        if ((j + 1) % 500 == 0) System.out.printf("%d/%d (%ds)%n", j + 1, jobs.size(), (System.currentTimeMillis() - start) / 1000);
+                    }
+                    return null;
+                }));
+            }
+            for (var f : fs) f.get();
+        }
+        var file = Path.of(opt.getOrDefault("out", "../results"), "sim-" + mode + ".csv");
+        Files.createDirectories(file.getParent());
+        var cols = Arrays.stream(Trial.Result.class.getDeclaredFields()).filter(f -> !f.getName().equals("violations")).toList();
+        try (var o = new PrintWriter(Files.newBufferedWriter(file))) {
+            o.println("label," + String.join(",", cols.stream().map(f -> f.getName()).toList()) + ",violationCount,violationKinds");
+            for (int j = 0; j < results.length; j++) {
+                var r = results[j];
+                var kinds = new TreeSet<String>();
+                r.violations.forEach(v -> kinds.add(v.split(" ")[0]));
+                var row = new ArrayList<String>();
+                row.add(jobs.get(j).label);
+                for (var f : cols) row.add(String.valueOf(f.get(r)));
+                row.add(String.valueOf(r.violations.size()));
+                row.add(String.join("|", kinds));
+                o.println(String.join(",", row));
+            }
+        }
+        var bad = new TreeMap<String, List<String>>();
+        for (int j = 0; j < results.length; j++) if (!results[j].violations.isEmpty())
+            bad.computeIfAbsent(jobs.get(j).label, k -> new ArrayList<>()).add(jobs.get(j).seed + ": " + results[j].violations.get(0));
+        System.out.printf("%d회, %d초, 저장 %s%n", results.length, (System.currentTimeMillis() - start) / 1000, file);
+        bad.forEach((k, v) -> System.out.println(k + " 위반 " + v.size() + "회, 예: " + v.subList(0, Math.min(4, v.size()))));
+    }
+
+    private static Policy policy(String kind, Map<String, String> o) {
+        var s = o.getOrDefault("off", "");
+        return Policy.of(kind, Integer.parseInt(o.getOrDefault("pct", kind.equals("RESERVED") ? "30" : "15")), Long.parseLong(o.getOrDefault("cap", "50000")))
+                .with(new Safety(!s.equals("match"), !s.equals("tombstone"), !s.equals("gate"), !s.equals("version")));
+    }
+
+    private static Map<String, Policy> plan(String mode) {
+        var m = new LinkedHashMap<String, Policy>();
+        switch (mode) {
+            case "main", "attack" -> {
+                m.put("NONE", Policy.of("NONE", 0, 0));
+                m.put("FIXED", Policy.of("FIXED", 0, 50_000));
+                m.put("RESERVED", Policy.of("RESERVED", 30, 0));
+                m.put("SNAPSHOT", Policy.of("SNAPSHOT", 0, 0));
+                m.put("HYBRID", Policy.of("HYBRID", 15, 50_000));
+                m.put("LEASE", Policy.of("LEASE", 15, 50_000));
+            }
+            case "sweep" -> {
+                for (int q : new int[]{10, 20, 30, 50, 70}) m.put("RESERVED-" + q, Policy.of("RESERVED", q, 0));
+                for (int q : new int[]{0, 10, 20, 30}) for (long c : new long[]{20_000, 50_000, 100_000}) {
+                    m.put("HYBRID-" + q + "-" + c / 1000, Policy.of("HYBRID", q, c));
+                    m.put("LEASE-" + q + "-" + c / 1000, Policy.of("LEASE", q, c));
+                }
+                for (long c : new long[]{20_000, 50_000, 100_000}) m.put("FIXED-" + c / 1000, Policy.of("FIXED", 0, c));
+                m.put("SNAPSHOT", Policy.of("SNAPSHOT", 0, 0));
+            }
+            case "ablation" -> {
+                for (var k : new String[]{"RESERVED", "SNAPSHOT", "HYBRID", "LEASE"}) {
+                    var p = policy(k, Map.of());
+                    m.put(k + "/전부 켬", p);
+                    m.put(k + "/짝 맞추기 끔", p.with(new Safety(false, true, true, true)));
+                    m.put(k + "/취소 표시 끔", p.with(new Safety(true, false, true, true)));
+                    m.put(k + "/반영 후 재개 끔", p.with(new Safety(true, true, false, true)));
+                    m.put(k + "/잔액 번호 확인 끔", p.with(new Safety(true, true, true, false)));
+                }
+            }
+            default -> throw new IllegalArgumentException(mode);
+        }
+        return m;
+    }
+
+    static World world(int worker) {
+        String base = System.getenv().getOrDefault("SIM_DB", "jdbc:postgresql://localhost:5432/roaming_sim");
+        String user = System.getenv().getOrDefault("DB_USER", "roaming"), pw = System.getenv().getOrDefault("DB_PASSWORD", "roaming");
+        var dbs = new HashMap<String, Db>();
+        for (var n : List.of("A", "B", "C", World.HUB)) {
+            String schema = "w" + worker + "_" + n.toLowerCase();
+            var admin = new SingleConnectionDataSource(base, user, pw, true);
+            org.springframework.jdbc.core.simple.JdbcClient.create(admin).sql("drop schema if exists " + schema + " cascade").update();
+            org.springframework.jdbc.core.simple.JdbcClient.create(admin).sql("create schema " + schema).update();
+            admin.destroy();
+            dbs.put(n, new Db(new SingleConnectionDataSource(base + "?currentSchema=" + schema + "&options=-csynchronous_commit%3Doff", user, pw, true),
+                    n.equals(World.HUB) ? "hub.sql" : "bank.sql"));
+        }
+        return new World(dbs);
+    }
+}
