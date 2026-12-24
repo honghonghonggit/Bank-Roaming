@@ -95,7 +95,7 @@ for p, rows in real.items():
 real_t = table(["승인 방식", "장애", "장애 중 A은행 승인율", "첫 승인까지", "평소 응답 중간값 / 상위 1%", "장애 중 응답", "복구 뒤 전환", "돈이 틀린 실험"], rr)
 real_n = sum(len(v) for v in real.values())
 real_bad = sum(bool(i["violations"]) for v in real.values() for i in v)
-kill = [i for p in real if p != "NONE" for i in real[p] if i["fault"] == "KILL"]
+roam = lambda *f: [i for p in real if p != "NONE" for i in real[p] if i["fault"] in f]
 
 (ROOT / "docs" / "RESULTS.md").write_text(f"""# 실험 결과
 
@@ -133,7 +133,7 @@ kill = [i for p in real if p != "NONE" for i in real[p] if i["fault"] == "KILL"]
 block = f"""{short}
 
 - **무작위 장애 {seeds}가지**를 모든 방식에 똑같이 넣었습니다. 설정을 바꾼 실험과 공격 실험까지 합쳐 {total_runs:,}번, 결제 {int(total_pays):,}건을 돌렸고 복구 뒤 장부가 틀린 경우는 {total_bad}번입니다.
-- **실제 서버 실험 {real_n}번**에서 장부가 틀린 경우는 {real_bad}번입니다. A은행을 강제로 끈 뒤 첫 승인까지 걸린 시간은 중간값 {med(kill, 'first_ok_ms'):.0f}ms입니다(대행하는 방식 전체).
+- **실제 서버 실험 {real_n}번**에서 장부가 틀린 경우는 {real_bad}번입니다. 대행하는 방식에서 장애 뒤 첫 승인까지는 중간값으로 A은행을 강제로 껐을 때 {med(roam('KILL'), 'first_ok_ms'):.0f}ms, 연결만 끊었을 때 {med(roam('CUT_HUB', 'ISOLATE'), 'first_ok_ms'):.0f}ms였습니다. 끊긴 쪽은 답을 0.8초 기다린 뒤 넘기기 때문에 더 걸립니다.
 - 승인율은 잔액이 충분했던 결제만 센 값이고, 손실은 공격한 고객의 잔액 합계 대비 비율입니다."""
 p = ROOT / "README.md"
 t = p.read_text(encoding="utf-8")
