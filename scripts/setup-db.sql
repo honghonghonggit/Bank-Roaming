@@ -1,0 +1,10 @@
+create role roaming login password 'roaming';
+create database roaming_sim owner roaming;
+create database demo_a owner roaming;
+create database demo_b owner roaming;
+create database demo_c owner roaming;
+create database demo_hub owner roaming;
+create database lab_a owner roaming;
+create database lab_b owner roaming;
+create database lab_c owner roaming;
+create database lab_hub owner roaming;

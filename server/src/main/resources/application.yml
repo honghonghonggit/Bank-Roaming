@@ -1,0 +1,17 @@
+role: bank
+spring:
+  threads.virtual.enabled: true
+  datasource:
+    url: jdbc:postgresql://localhost:5432/${DB_NAME:bank_a}
+    username: ${DB_USER:roaming}
+    password: ${DB_PASSWORD:roaming}
+    hikari.maximum-pool-size: 16
+server:
+  address: 127.0.0.1
+  port: ${PORT:8101}
+roaming:
+  bank-id: ${BANK_ID:A}
+  # 은행 목록. 순서가 대행 관계다(A는 B가, B는 C가, C는 A가 대신한다)
+  banks: ${BANKS:A=http://127.0.0.1:8101,B=http://127.0.0.1:8102,C=http://127.0.0.1:8103}
+  # 장부 초기화와 연결 끊기 기능. 시연과 실험에서만 켠다
+  dev: ${ROAMING_DEV:false}

@@ -29,6 +29,7 @@ public class BankService {
     }
 
     public Policy policy() { return policy; }
+    public void usePolicy(Policy p) { policy = p; }
     public Db db() { return db; }
 
     // ───────────── 연락 확인 (LEASE 방식) ─────────────

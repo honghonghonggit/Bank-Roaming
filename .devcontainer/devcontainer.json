@@ -1,0 +1,8 @@
+{
+  "name": "bank-roaming",
+  "build": { "dockerfile": "Dockerfile" },
+  "postCreateCommand": "./scripts/demo.sh setup",
+  "forwardPorts": [9000],
+  "portsAttributes": { "9000": { "label": "시연 화면", "onAutoForward": "openBrowserOnce" } },
+  "otherPortsAttributes": { "onAutoForward": "ignore" }
+}

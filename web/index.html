@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>은행 재난 로밍</title>
+<style>
+:root{--ink:#14213a;--sub:#5d6b84;--line:#d5dce8;--bg:#eef2f7;--card:#fff;--ok:#0b7a55;--roam:#b4530a;--bad:#b3261e;--blue:#1f4fd1}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Pretendard,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR","Noto Sans CJK KR",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1240px;margin:0 auto;padding:22px 20px 40px}
+header{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;justify-content:space-between;margin-bottom:16px}
+h1{font-size:23px;margin:0;letter-spacing:-.02em}h2{font-size:15px;margin:0}
+button,select{font:inherit;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:8px;padding:8px 13px;cursor:pointer}
+button:hover:not(:disabled){border-color:var(--ink)}button:focus-visible,select:focus-visible{outline:3px solid #9db7ff}button:disabled{opacity:.45;cursor:default}
+.primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}.danger{background:var(--bad);border-color:var(--bad);color:#fff;font-weight:600}
+.tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.tools label{color:var(--sub)}
+.say{background:var(--ink);color:#fff;border-radius:12px;padding:15px 20px;font-size:18px;font-weight:600;margin-bottom:14px;min-height:58px}
+.say.roam{background:var(--roam)}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+svg{display:block;width:100%;height:150px}.wire{stroke:#a9b6cb;stroke-width:3;fill:none}.wire.dead{stroke:var(--bad);stroke-dasharray:5 8}.wire.roam{stroke:var(--roam);stroke-width:5}
+.banks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.bank{border:2px solid var(--line);border-radius:12px;padding:14px;background:#fff}
+.bank.off{background:#f1e4e3;border-color:var(--bad)}.bank.cut{border-color:var(--bad);border-style:dashed}.bank.helping{border-color:var(--roam)}
+.name{display:flex;justify-content:space-between;align-items:baseline;gap:6px}.name b{font-size:19px}.st{font-size:13px;font-weight:700;color:var(--ok)}.off .st,.cut .st{color:var(--bad)}.st.w{color:var(--roam)}
+.num{display:flex;justify-content:space-between;color:var(--sub);font-size:14px;margin-top:4px}.num b{color:var(--ink)}
+.bank .tools{margin-top:12px}.bank button{flex:1;padding:8px 4px}
+.facts{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:14px}.facts b{display:block;font-size:26px;letter-spacing:-.02em}.facts span{color:var(--sub);font-size:14px}
+.gap b{color:var(--roam)}.gap.zero b{color:var(--ok)}
+.pay{display:grid;gap:9px}.pay select{width:100%}.res{min-height:46px;font-weight:600}.res.y{color:var(--ok)}.res.n{color:var(--bad)}
+.feed{margin-top:14px;padding-bottom:6px}.feed ol{list-style:none;margin:8px 0 0;padding:0;height:236px;overflow:auto}.feed li{display:grid;grid-template-columns:46px 1fr auto;gap:8px;padding:6px 0;border-top:1px solid #edf0f5;font-size:14px}.feed li>:last-child{font-weight:600}
+.y{color:var(--ok)}.r{color:var(--roam)}.n{color:var(--bad)}
+@media(max-width:900px){.grid{grid-template-columns:1fr}}@media(max-width:620px){.banks,.facts{grid-template-columns:1fr}svg{display:none}}
+</style></head><body><main>
+<header><h1>은행 재난 로밍</h1><div class="tools"><label for="policy">승인 방식</label><select id="policy">
+<option value="LEASE">혼합 개선판</option><option value="HYBRID">혼합</option><option value="RESERVED">예약 한도</option><option value="SNAPSHOT">마지막 잔액</option><option value="NONE">대행 없음</option></select>
+<button id="reset">처음부터</button><button id="auto" class="primary">자동 결제 시작</button></div></header>
+<div class="say" id="say" role="status">서버 상태를 확인하고 있습니다.</div>
+<div class="grid"><div>
+<section class="card"><svg viewBox="0 0 900 150" aria-hidden="true"><path id="wA" class="wire" d="M450 56 C450 110 150 90 150 150"/><path id="wB" class="wire" d="M450 56 V150"/><path id="wC" class="wire" d="M450 56 C450 110 750 90 750 150"/><g id="dots"></g><rect x="345" y="6" width="210" height="50" rx="10" fill="#14213a"/><text x="450" y="37" text-anchor="middle" fill="#fff" font-size="17" font-weight="700">중계 서버</text></svg>
+<div class="banks" id="banks"></div></section>
+<section class="card facts"><div><b id="f1">-</b><span>장애 중 결제 승인</span></div><div class="gap zero" id="gap"><b id="f2">0원</b><span>은행끼리 장부 차이</span></div><div><b id="f3">0원</b><span>대행 한도로 묶인 돈</span></div></section>
+<section class="card feed"><h2>최근 결제</h2><ol id="feed"></ol></section>
+</div><aside><section class="card pay"><h2>직접 결제해 보기</h2><select id="who" aria-label="고객"></select><select id="amt" aria-label="금액"><option value="4500">커피 4,500원</option><option value="28000">저녁 식사 28,000원</option><option value="60000">장보기 60,000원</option><option value="250000">가전제품 250,000원</option></select><button id="pay" class="primary">가게에서 결제</button><button id="atm">같은 은행 창구에서 출금</button><div class="res" id="res" role="status"></div></section>
+</aside></div>
+</main><script>
+const $=i=>document.getElementById(i),won=n=>Number(n).toLocaleString('ko-KR')+'원',next={A:'B',B:'C',C:'A'};
+const why={INSUFFICIENT:'잔액 부족',STANDIN_LIMIT:'대행 한도 초과',HOME_TIMEOUT:'은행 응답 없음',STANDIN_TIMEOUT:'대행 은행 응답 없음',HOME_MAYBE_ALIVE:'은행 상태 확인 중',TIED:'한도로 묶인 돈',UNSURE:'이중 사용 방지로 보류',CUTOVER_WAIT:'복구 전환 중',NO_ANSWER:'은행이 꺼져 있음'};
+const post=(p,b={})=>fetch('/api/'+p,{method:'POST',body:JSON.stringify(b)}).then(r=>r.json());
+let seen=null,auto=false;
+$('who').innerHTML=['A','B','C'].flatMap(b=>[0,1].map(i=>`<option value="${b}00${i}">${b}은행 고객 ${i+1}</option>`)).join('');
+$('banks').innerHTML=['A','B','C'].map(b=>`<div class="bank" id="b${b}"><div class="name"><b>${b}은행</b><span class="st"></span></div><div class="num"><span>고객 예금</span><b class="dep"></b></div><div class="num"><span>줄 돈</span><b class="to"></b></div><div class="num"><span>받을 돈</span><b class="from"></b></div><div class="tools"><button class="pw"></button><button class="cutb"></button></div></div>`).join('');
+for(const b of 'ABC'){const e=$('b'+b);e.querySelector('.pw').onclick=()=>post(e.dataset.p==='off'?'start':'kill',{bank:b});e.querySelector('.cutb').onclick=()=>post('cut',{bank:b,on:e.dataset.c!=='1'})}
+$('auto').onclick=()=>post('auto',{on:!auto}).then(tick);
+$('reset').onclick=()=>post('reset',{policy:$('policy').value}).then(()=>{seen=null;$('res').textContent=''});
+$('policy').onchange=()=>$('reset').click();
+async function buy(kind){const c=$('who').value,r=await post(kind,{bank:c[0],customer:c,amount:+$('amt').value}),e=$('res'),ok=r.status==='APPROVED';e.className='res '+(ok?'y':'n');
+ e.textContent=!ok?'거절: '+(why[r.reason]||r.reason||''):kind==='direct'?'출금됐습니다.':r.authorizer===c[0]?`${c[0]}은행이 승인했습니다.`:`${r.authorizer}은행이 대신 승인했습니다.`}
+$('pay').onclick=()=>buy('pay');$('atm').onclick=()=>buy('direct');
+function dot(b,cls){if(matchMedia('(prefers-reduced-motion:reduce)').matches)return;const w=$('w'+b),c=document.createElementNS('http://www.w3.org/2000/svg','circle');c.setAttribute('r',8);c.setAttribute('fill',{y:'#0b7a55',r:'#b4530a',n:'#b3261e'}[cls]);$('dots').append(c);const L=w.getTotalLength(),t0=performance.now();(function f(t){const k=(t-t0)/650;if(k>=1)return c.remove();const p=w.getPointAtLength(L*Math.max(0,k));c.setAttribute('cx',p.x);c.setAttribute('cy',p.y);requestAnimationFrame(f)})(t0)}
+function draw(s){if(!s.hub)return;const st=Object.fromEntries(s.hub.banks.map(x=>[x.bank,x.state])),B=s.banks;auto=s.auto;$('auto').textContent=auto?'자동 결제 멈춤':'자동 결제 시작';if(document.activeElement!==$('policy'))$('policy').value=s.policy;
+ const roam=s.policy!=='NONE',allOn='ABC'.split('').every(b=>B[b].power==='on');$('reset').disabled=$('policy').disabled=!allOn;let msg='',held=0;
+ for(const b of 'ABC'){const v=B[b],e=$('b'+b),bad=v.power!=='on'||v.cut,helping=roam&&'ABC'.split('').some(h=>next[h]===b&&['DOWN','CATCHUP','CUTOVER'].includes(st[h]));e.dataset.p=v.power;e.dataset.c=v.cut?1:0;
+  e.className='bank'+(v.power!=='on'?' off':v.cut?' cut':helping?' helping':'');const q=e.querySelector('.st');q.className='st'+(!bad&&(helping||st[b]!=='UP')?' w':'');
+  q.textContent=v.power==='booting'?'켜지는 중':v.power==='off'?'꺼짐':v.cut?'연결 끊김':st[b]!=='UP'?'장부 맞추는 중':helping?'대신 결제하는 중':'정상';
+  const d=k=>v.due.filter(x=>x.account.startsWith(k)).reduce((a,x)=>a+Math.abs(x.amount),0);held+=v.accounts.reduce((a,x)=>a+x.held,0);
+  e.querySelector('.dep').textContent=won(v.accounts.reduce((a,x)=>a+x.balance,0));e.querySelector('.to').textContent=won(d('DUE_TO'));e.querySelector('.from').textContent=won(d('DUE_FROM'));
+  const p=e.querySelector('.pw');p.textContent=v.power==='on'?'은행 끄기':v.power==='off'?'다시 켜기':'켜지는 중';p.disabled=v.power==='booting';p.className='pw'+(v.power==='on'?' danger':' primary');const c=e.querySelector('.cutb');c.textContent=v.cut?'다시 연결':'연결 끊기';c.disabled=v.power!=='on';
+  $('w'+b).setAttribute('class','wire'+(bad?' dead':helping?' roam':''));
+  if(bad)msg=!roam?`${b}은행이 멈췄고 대신할 은행이 없어 ${b}은행 고객은 결제할 수 없습니다.`:st[b]==='UP'?`${b}은행이 응답하지 않습니다. 확인하는 중입니다.`:`${b}은행이 멈췄습니다. ${next[b]}은행이 ${b}은행 고객의 결제를 대신하고 있습니다.`;
+  else if(st[b]!=='UP')msg=`${b}은행이 돌아왔습니다. 밀린 결제를 장부에 옮기고 있습니다.`}
+ $('say').textContent=msg||'세 은행 모두 정상입니다. 은행을 하나 꺼 보세요.';$('say').className='say'+(msg?' roam':'');
+ const g=Object.values(s.gaps).reduce((a,x)=>a+Math.abs(x),0);$('f2').textContent=won(g);$('gap').className='gap'+(g?'':' zero');$('f3').textContent=won(held);$('f1').textContent=s.tally.tried?`${s.tally.ok} / ${s.tally.tried}건`:'-';
+ const P=s.hub.payments;const cls=p=>p.state==='DECLINED'?'n':p.authorizer===p.home?'y':'r';
+ if(seen)P.filter(p=>p.decided_ms&&!seen.has(p.pid)).slice(0,8).forEach(p=>dot(p.authorizer||p.home,cls(p)));seen=new Set(P.filter(p=>p.decided_ms).map(p=>p.pid));
+ $('feed').innerHTML=P.map(p=>`<li><span>${p.home}은행</span><span>${won(p.amount)}</span><span class="${cls(p)}">${p.state==='APPROVED'?(p.authorizer===p.home?'승인':p.authorizer+'은행 대행'):p.state==='DECLINED'?(why[p.reason]||'거절'):'처리 중'}</span></li>`).join('')}
+async function tick(){try{draw(await(await fetch('/api/state')).json())}catch{$('say').textContent='시연 프로그램과 연결이 끊겼습니다. 다시 실행해 주세요.'}}
+(async()=>{for(;;){await tick();await new Promise(r=>setTimeout(r,400))}})();
+</script></body></html>
