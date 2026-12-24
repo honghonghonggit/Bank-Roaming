@@ -73,13 +73,14 @@ class Cluster:
     def __init__(self, db_prefix="roaming"):
         self.prefix = db_prefix
         self.procs = {}
+        self.policy = "ESCROW,50,100000"
         self.logs = ROOT / ".run"
         self.logs.mkdir(exist_ok=True)
 
     def start(self, node):
         if node in self.procs and self.procs[node].poll() is None:
             return
-        env = dict(os.environ, PORT=str(PORT[node]), BANK_ID=node, HUB_ID=node, DB_NAME=f"{self.prefix}_{node.lower()}", ROAMING_DEV="true", KEY_DIR=str(KEYS))
+        env = dict(os.environ, PORT=str(PORT[node]), BANK_ID=node, HUB_ID=node, DB_NAME=f"{self.prefix}_{node.lower()}", ROAMING_DEV="true", ROAMING_POLICY=self.policy, KEY_DIR=str(KEYS))
         log = open(self.logs / f"{node}.log", "a")
         self.procs[node] = subprocess.Popen(
             ["java", "-Xmx256m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-jar", str(JAR), "--role=" + ("hub" if node in HUBS else "bank")],
@@ -117,6 +118,13 @@ class Cluster:
         http(node, "/dev/block", peers)
 
     def reset(self, policy, pct, cap, customers):
+        # 앞 실험의 한도 알림이 비운 DB에 섞여 들지 않게, 한도 채우기를 멈추고 밀린 일이 끝난 뒤에 비운다
+        for b in BANKS:
+            http(b, "/dev/policy", {"policy": "NONE", "quotaPct": 0, "cap": 0, "customers": {}, "keys": {}})
+        end = time.time() + 5
+        while time.time() < end and any((http(b, "/dev/audit", timeout=10) or {"open": 1})["open"] for b in BANKS):
+            time.sleep(0.2)
+        self.policy = f"{policy},{pct},{cap}"      # 껐다 켜도 같은 방식으로 뜬다
         for h in HUBS:
             http(h, "/dev/reset", {"roaming": policy != "NONE", "gate": policy in ("FIXED", "SNAPSHOT", "HYBRID")}, 20)
         keys = {b: {c: public(customer_key(c)) for c in customers[b]} for b in BANKS}

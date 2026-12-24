@@ -38,6 +38,8 @@ public class HubServer {
 
     /** HubFlow가 시키는 통신. 하나하나를 가상 스레드에서 보내고 답을 돌려준다. */
     private final class Wire implements HubFlow.Out {
+        private static final int CANCELS = 16;
+        private final Map<String, Semaphore> cancels = new ConcurrentHashMap<>();
         private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(r -> { var t = new Thread(r, "timer"); t.setDaemon(true); return t; });
 
         private <T> void send(String to, String path, Object body, Class<T> type, long timeout, Consumer<T> cb) {
@@ -47,7 +49,15 @@ public class HubServer {
         @Override public void pending(String st, String home, Consumer<Long> cb) { send(st, "/hub/pending", home, Long.class, BEAT_TIMEOUT, cb); }
         @Override public void debit(String b, Order o, Consumer<Reply> cb) { send(b, "/hub/debit", o, Reply.class, HOME_TIMEOUT, cb); }
         @Override public void standin(String b, Order o, Consumer<Reply> cb) { send(b, "/hub/standin", o, Reply.class, STANDIN_TIMEOUT, cb); }
-        @Override public void cancel(String b, Cancel c, Consumer<Boolean> cb) { send(b, "/hub/cancel", c, Boolean.class, 1000, cb); }
+        /**
+         * 답을 기다리는 취소가 은행마다 CANCELS건을 넘지 않게 한다. 넘으면 "답 없음"으로 돌려주고 다음 차례에 다시 보낸다.
+         * 제한이 없으면 장애 동안 밀린 취소 수백 건을 중계 서버 3대가 계속 다시 보내, 막 켜진 은행이 그 요청에 깔려 다시 멈춘다.
+         */
+        @Override public void cancel(String b, Cancel c, Consumer<Boolean> cb) {
+            var room = cancels.computeIfAbsent(b, k -> new Semaphore(CANCELS));
+            if (!room.tryAcquire()) { cb.accept(null); return; }
+            send(b, "/hub/cancel", c, Boolean.class, 1000, ok -> { room.release(); cb.accept(ok); });
+        }
         @Override public void prepare(String h, Prepare q, Consumer<Promise> cb) { send(h, "/hubs/prepare", q, Promise.class, HUB_TIMEOUT, cb); }
         @Override public void accept(String h, Accept q, Consumer<Accepted> cb) { send(h, "/hubs/accept", q, Accepted.class, HUB_TIMEOUT, cb); }
         @Override public void learn(String h, Decided d) { send(h, "/hubs/learn", d, Boolean.class, 1000, x -> { }); }

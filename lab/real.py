@@ -22,8 +22,14 @@ def q(xs, p):
 
 def check(accounts0):
     """서버들이 남긴 기록을 모아 돈이 맞는지 본다. 자바 쪽 검사기와 따로 만들었다."""
-    hubs = [http(h, "/dev/audit", timeout=20) for h in HUBS]
-    banks = {b: http(b, "/dev/audit", timeout=20) for b in BANKS}
+    # 서버마다 읽는 순간이 다르다. 한도를 다시 채우는 알림이 오가는 중에 읽으면 맞는 장부도 어긋나 보이므로,
+    # 밀린 일이 없고 두 번 읽은 내용이 똑같을 때 검사한다. 20초 안에 멈추지 않으면 마지막에 읽은 것으로 검사한다.
+    read, end = lambda: {n: http(n, "/dev/audit", timeout=20) for n in HUBS + BANKS}, time.time() + 20
+    last, now = None, read()
+    while time.time() < end and (now != last or any(a is None or a["open"] for a in now.values())):
+        time.sleep(1.2)      # 한도를 채우는 주기(1초)보다 길게
+        last, now = now, read()
+    hubs, banks = [now[h] for h in HUBS], {b: now[b] for b in BANKS}
     bad = []
     fin = {}
     for h in hubs:
@@ -101,8 +107,6 @@ def trial(c, seed, policy, fault):
     for v in victims:
         c.start(v)
     c.wait(victims)
-    for v in set(victims) & set(BANKS):
-        http(v, "/dev/policy", {"policy": policy[0], "quotaPct": policy[1], "cap": policy[2], "customers": {}, "keys": {}})
     if not victims:
         c.block("H1" if fault == "CUT_ONE_HUB" else "A", [])
     up, up_ms = time.time() - t0, time.time() * 1000

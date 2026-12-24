@@ -23,11 +23,17 @@ public class BankServer {
     private final Net net;
     private final boolean dev;
 
-    BankServer(DataSource ds, JsonMapper json, @Value("${roaming.bank-id}") String id, @Value("${roaming.banks}") String banks, @Value("${roaming.hubs}") String hubs, @Value("${roaming.standins}") int standins, @Value("${roaming.key-dir}") String keyDir, @Value("${roaming.dev}") boolean dev) {
+    BankServer(DataSource ds, JsonMapper json, @Value("${roaming.bank-id}") String id, @Value("${roaming.banks}") String banks, @Value("${roaming.hubs}") String hubs, @Value("${roaming.standins}") int standins, @Value("${roaming.key-dir}") String keyDir, @Value("${roaming.dev}") boolean dev, @Value("${roaming.policy}") String policy) {
         net = new Net(id, banks, hubs, keyDir, json);
-        bank = new BankService(id, net.banks(), new Db(ds, "bank.sql"), Policy.of("ESCROW", 50, 100_000));
+        bank = new BankService(id, net.banks(), new Db(ds, "bank.sql"), policyOf(policy));
         bank.useStandins(standins);
         this.dev = dev;
+    }
+
+    /** "방식,비율,상한" */
+    private static Policy policyOf(String s) {
+        var p = s.split(",");
+        return Policy.of(p[0], Integer.parseInt(p[1]), Long.parseLong(p[2]));
     }
 
     // ── 중계 서버가 부르는 것 ──

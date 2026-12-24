@@ -12,8 +12,16 @@ start_db() {
 }
 
 start_db
-if ! sudo runuser -u postgres -- psql -Atc "select 1 from pg_roles where rolname='roaming'" | grep -q 1; then
-  sudo runuser -u postgres -- psql -v ON_ERROR_STOP=1 -q < scripts/setup-db.sql
+db() { sudo runuser -u postgres -- psql -v ON_ERROR_STOP=1 -q "$@"; }
+# 예전 버전으로 만든 DB는 표 구성이 달라 서버가 제대로 돌지 않는다. 들어 있는 것은 모두 합성 데이터라 지우고 다시 만든다.
+current() {
+  [ "$(db -Atc "select count(*) from pg_database where datname = 'demo_h3'")" = 1 ] || return 1
+  [ "$(db -d demo_a -Atc "select to_regclass('account') is null or to_regclass('borrow') is not null")" = t ]
+}
+if ! current; then
+  for d in roaming_sim {demo,lab}_{a,b,c,hub,h1,h2,h3}; do db -c "drop database if exists $d" 2>/dev/null; done
+  db -c "drop role if exists roaming" 2>/dev/null
+  db < scripts/setup-db.sql
 fi
 [ -f server/target/bank-roaming.jar ] || { echo "빌드 중입니다(몇 분 걸릴 수 있음)"; mvn -B -q -f server/pom.xml package -DskipTests; }
 [ "${1:-}" = setup ] || exec python3 lab/demo.py
