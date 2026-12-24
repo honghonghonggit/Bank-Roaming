@@ -1,5 +1,5 @@
 {
-  "name": "bank-roaming",
+  "name": "Bank-Roaming",
   "build": { "dockerfile": "Dockerfile" },
   "postCreateCommand": "./scripts/demo.sh setup",
   "forwardPorts": [9000],
