@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 534" role="img" aria-label="평소에 한도를 나눠 주고, 멈추면 다른 은행이 대신 내고, 돌아오면 장부를 맞추는 흐름">
+<style>
+.bg{fill:#fff}text{font-family:Pretendard,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR","Noto Sans CJK KR",sans-serif;fill:#465876}
+.t{font-size:19px;font-weight:700;fill:#12203a}.no{fill:#12203a}.nn{font-size:15px;font-weight:700;fill:#fff}
+.box{fill:#f3f6fa;stroke:#c9d0da}.bt{font-size:17px;font-weight:700;fill:#12203a}.bs{font-size:14px}
+.box.on{fill:#257de0;stroke:#257de0}.bt.on,.bs.on{fill:#fff}.box.off{fill:none;stroke:#c62f26;stroke-width:1.5}.bt.off,.bs.off{fill:#c62f26}
+.ln{fill:none;stroke:#7d8ba1;stroke-width:2}.ln.hot{stroke:#257de0;stroke-width:2.5}.lb{font-size:15px}.lb.hot{font-weight:700;fill:#12203a}
+.ma{fill:#7d8ba1}.mg{fill:#257de0}
+@media(prefers-color-scheme:dark){.bg{fill:#0d1117}text{fill:#9fb0c6}.t,.bt,.lb.hot{fill:#f0f4fa}.no{fill:#f0f4fa}.nn{fill:#0d1117}.box{fill:#1a212c;stroke:#3a4452}
+.box.off{fill:none;stroke:#ff8178}.bt.off,.bs.off{fill:#ff8178}.box.on{fill:#1f6fcc;stroke:#1f6fcc}.ln.hot{stroke:#4b9cf2}.mg{fill:#4b9cf2}}
+</style>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path class="ma" d="M0 0L10 5L0 10z"/></marker><marker id="g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path class="mg" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="bg" width="740" height="534"/>
+<circle class="no" cx="28" cy="24" r="14"/><text class="nn" x="28" y="30" text-anchor="middle">1</text><text class="t" x="52" y="30">평소에 한도를 조금 떼어 나눠 줍니다</text>
+<rect class="box " x="14" y="56" width="112" height="58" rx="10"/><text class="bt " x="70.0" y="91" text-anchor="middle">가게</text>
+<path class="ln" d="M129 85H159" marker-end="url(#a)"/>
+<rect class="box " x="164" y="56" width="112" height="58" rx="10"/><text class="bt " x="220.0" y="82" text-anchor="middle">중계 서버</text><text class="bs " x="220.0" y="102" text-anchor="middle">3대</text>
+<path class="ln" d="M279 85H309" marker-end="url(#a)"/>
+<rect class="box " x="314" y="56" width="112" height="58" rx="10"/><text class="bt " x="370.0" y="82" text-anchor="middle">A은행</text><text class="bs " x="370.0" y="102" text-anchor="middle">내 은행</text>
+<rect class="box " x="464" y="56" width="112" height="58" rx="10"/><text class="bt " x="520.0" y="82" text-anchor="middle">B은행</text><text class="bs " x="520.0" y="102" text-anchor="middle">한도 보관</text>
+<rect class="box " x="614" y="56" width="112" height="58" rx="10"/><text class="bt " x="670.0" y="82" text-anchor="middle">C은행</text><text class="bs " x="670.0" y="102" text-anchor="middle">한도 보관</text>
+<path class="ln " d="M370.0 118V144H670.0V118" marker-end="url(#a)"/>
+<path class="ln " d="M370.0 118V144H520.0V118" marker-end="url(#a)"/><text class="lb " x="520" y="163" text-anchor="middle">한도 나눠 주기</text>
+<circle class="no" cx="28" cy="202" r="14"/><text class="nn" x="28" y="208" text-anchor="middle">2</text><text class="t" x="52" y="208">A은행이 멈추면 B은행이, B은행도 멈추면 C은행이 냅니다</text>
+<rect class="box " x="14" y="278" width="112" height="58" rx="10"/><text class="bt " x="70.0" y="313" text-anchor="middle">가게</text>
+<path class="ln" d="M129 307H159" marker-end="url(#a)"/>
+<rect class="box " x="164" y="278" width="112" height="58" rx="10"/><text class="bt " x="220.0" y="304" text-anchor="middle">중계 서버</text><text class="bs " x="220.0" y="324" text-anchor="middle">2대가 확정</text>
+<rect class="box off" x="314" y="278" width="112" height="58" rx="10"/><text class="bt off" x="370.0" y="304" text-anchor="middle">A은행</text><text class="bs off" x="370.0" y="324" text-anchor="middle">멈춤</text>
+<rect class="box on" x="464" y="278" width="112" height="58" rx="10"/><text class="bt on" x="520.0" y="304" text-anchor="middle">B은행</text><text class="bs on" x="520.0" y="324" text-anchor="middle">대신 냄</text>
+<rect class="box " x="614" y="278" width="112" height="58" rx="10"/><text class="bt " x="670.0" y="304" text-anchor="middle">C은행</text><text class="bs " x="670.0" y="324" text-anchor="middle">다음 차례</text>
+<path class="ln hot" d="M220.0 274V248H520.0V274" marker-end="url(#g)"/><text class="lb hot" x="370.0" y="240" text-anchor="middle">한도 안에서 결제</text>
+<circle class="no" cx="28" cy="378" r="14"/><text class="nn" x="28" y="384" text-anchor="middle">3</text><text class="t" x="52" y="384">A은행이 돌아오면 장부를 맞춥니다</text>
+<rect class="box " x="14" y="410" width="112" height="58" rx="10"/><text class="bt " x="70.0" y="445" text-anchor="middle">가게</text>
+<path class="ln" d="M129 439H159" marker-end="url(#a)"/>
+<rect class="box " x="164" y="410" width="112" height="58" rx="10"/><text class="bt " x="220.0" y="436" text-anchor="middle">중계 서버</text><text class="bs " x="220.0" y="456" text-anchor="middle">3대</text>
+<path class="ln" d="M279 439H309" marker-end="url(#a)"/>
+<rect class="box on" x="314" y="410" width="112" height="58" rx="10"/><text class="bt on" x="370.0" y="436" text-anchor="middle">A은행</text><text class="bs on" x="370.0" y="456" text-anchor="middle">장부 맞춤</text>
+<rect class="box " x="464" y="410" width="112" height="58" rx="10"/><text class="bt " x="520.0" y="445" text-anchor="middle">B은행</text>
+<rect class="box " x="614" y="410" width="112" height="58" rx="10"/><text class="bt " x="670.0" y="445" text-anchor="middle">C은행</text>
+<path class="ln hot" d="M520.0 472V498H370.0V472" marker-end="url(#g)"/><text class="lb hot" x="445.0" y="517" text-anchor="middle">고객 서명과 함께 대신 낸 결제 알리기</text>
+</svg>

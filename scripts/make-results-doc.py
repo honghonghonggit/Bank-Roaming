@@ -256,7 +256,14 @@ D = lambda x, y: diff_ci(main[x], main[y], "outageApproved", "outageAffordable")
 개발 중 이 종류의 오류가 실제로 나왔다. 대행 은행이 같은 요청을 겹쳐 받으면 하나에는 "원 은행이 냈다"고 답하고 다른 하나는 스스로 승인했다. 중계 서버가 이 은행에 취소를 보내지 않아 두 장부가 어긋났고, 지금은 스스로 승인하지 않았다고 답한 대행 은행에도 취소 표시를 남긴다.
 """, encoding="utf-8")
 
-block = f"""{short}
+block = f"""![방식별로 은행이 멈춘 동안 결제된 비율과 공격에 잃은 돈](docs/images/results.svg)
+
+<details>
+<summary>표로 보기 (평소까지 합친 비율, 평소에 묶이는 돈 포함)</summary>
+
+{short}
+
+</details>
 
 - **공격이 없다면 마지막 잔액이 가장 많이 결제해 줍니다.** 하지만 두 번 쓰기 공격을 받으면 공격한 고객 잔액의 {loss(attack['SNAPSHOT']):.0f}%를 잃습니다.
 - **예약 방식 두 가지는 공격에 잃은 돈이 0원입니다.** 다른 은행에 고객 잔액을 알려 주지도 않습니다. 대신 평소에 돈이 묶입니다.
@@ -268,11 +275,56 @@ block = f"""{short}
 - 가짜 결제와 훔친 요청을 {f_n}번 보냈고 통한 것은 {f_bad}번입니다.
 
 결제된 비율은 잔액이 충분했던 결제만 센 값이고, 잃은 돈은 공격한 고객의 잔액 합계 대비 비율입니다."""
+def chart():
+    """README의 결과 그래프. 읽는 사람의 화면 설정에 따라 밝은 색과 어두운 색이 바뀐다."""
+    order = sorted(main, key=lambda k: -pct(main[k], "outageApproved", "outageAffordable"))
+    panels = [("은행이 멈춘 동안 결제된 비율", "높을수록 좋음", {k: pct(main[k], "outageApproved", "outageAffordable") for k in order}),
+              ("두 번 쓰기 공격에 잃은 돈", "낮을수록 좋음. 공격한 고객의 잔액 합계 대비", {k: loss(attack[k]) for k in order})]
+    left, full, y, out = 190, 460, 0, []
+    for title, note, vals in panels:
+        out.append(f'<text x="16" y="{y + 34}" class="t">{title}</text><text x="16" y="{y + 58}" class="n">{note}</text>')
+        y += 74
+        for k in order:
+            v, w = vals[k], full * vals[k] / 100
+            on = " on" if k == "ESCROW" else ""
+            out.append(f'<text x="{left - 14}" y="{y + 20}" class="l{on}" text-anchor="end">{NAME[k].split("(")[0]}</text>')
+            if w >= 1:
+                r = min(4, w / 2)
+                out.append(f'<path class="b{on}" d="M{left} {y + 3}h{w - r:.1f}a{r:.1f} {r:.1f} 0 0 1 {r:.1f} {r:.1f}v{22 - 2 * r:.1f}a{r:.1f} {r:.1f} 0 0 1 {-r:.1f} {r:.1f}h{-(w - r):.1f}z"/>')
+            out.append(f'<text x="{left + w + 10:.1f}" y="{y + 20}" class="v{on}">{v:.1f}%</text>' if v else f'<text x="{left + 10}" y="{y + 20}" class="v{on}">0%</text>')
+            y += 34
+        out.append(f'<path class="ax" d="M{left} {y - 34 * len(order)}V{y - 6}"/>')
+        y += 16
+    (ROOT / "docs" / "images" / "results.svg").write_text(f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 {y}" role="img" aria-label="방식별 결제된 비율과 공격에 잃은 돈">
+<style>
+.bg{{fill:#fff}}text{{font-family:Pretendard,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR","Noto Sans CJK KR",sans-serif;font-size:17px;fill:#465876}}
+.t{{font-size:20px;font-weight:700;fill:#12203a}}.n{{font-size:15px}}.on{{font-weight:700;fill:#12203a}}
+.b{{fill:#b4bdca}}.b.on{{fill:#257de0}}.ax{{stroke:#c9d0da;fill:none}}
+@media(prefers-color-scheme:dark){{.bg{{fill:#0d1117}}text{{fill:#9fb0c6}}.t,.on{{fill:#f0f4fa}}.b{{fill:#566173}}.b.on{{fill:#338ced}}.ax{{stroke:#3a4452}}}}
+</style>
+<rect class="bg" width="740" height="{y}"/>
+{chr(10).join(out)}
+</svg>
+""", encoding="utf-8")
+
+
+top = f"""<table>
+<tr>
+<td align="center" width="25%"><b>{rate(main['ESCROW'], 'outage')}</b><br>은행이 멈춘 동안 결제된 비율</td>
+<td align="center" width="25%"><b>{loss(attack['ESCROW']):.0f}원</b><br>두 번 쓰기 공격에 잃은 돈</td>
+<td align="center" width="25%"><b>{total_bad + real_bad}번</b><br>결제 {int(total_pays) // 10000:,}만 건 중 장부 오류</td>
+<td align="center" width="25%"><b>{med(roam('KILL'), 'first_ok_ms') / 1000:.2f}초</b><br>은행이 꺼진 뒤 대신 내기까지</td>
+</tr>
+</table>
+"""
 if "--readme" not in sys.argv:
     print("README는 그대로 두었다. 바꾸려면 --readme")
     sys.exit()
+chart()
 p = ROOT / "README.md"
 t = p.read_text(encoding="utf-8")
-i, j = t.index("<!-- results:start"), t.index("<!-- results:end -->")
-p.write_text(t[:t.index("-->", i) + 4] + block + "\n" + t[j:], encoding="utf-8")
+for name, text in (("summary", top), ("results", block + "\n")):
+    i, j = t.index(f"<!-- {name}:start"), t.index(f"<!-- {name}:end -->")
+    t = t[:t.index("-->", i) + 4] + text + t[j:]
+p.write_text(t, encoding="utf-8")
 print(block)

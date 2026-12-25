@@ -1,10 +1,33 @@
+<div align="center">
+
 # Bank-Roaming (은행 재난 로밍)
 
-**내 은행이 멈춰도 다른 은행이 대신 결제해 주고, 돌아오면 은행끼리 장부를 1원까지 맞추는 시스템**
+**내 은행이 멈춰도 다른 은행이 대신 결제해 주고,<br>돌아오면 은행끼리 장부를 1원까지 맞추는 시스템**
+
+![Java 21](https://img.shields.io/badge/Java-21-12203a)
+![Spring Boot 4.1](https://img.shields.io/badge/Spring_Boot-4.1-12203a)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-12203a)
+![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-12203a)
+[![MIT License](https://img.shields.io/badge/License-MIT-12203a)](LICENSE)
 
 ![A은행을 끄면 B은행이, B은행과 중계 서버 한 대까지 끄면 C은행이 커피값을 대신 내고, 다시 켜면 장부가 맞는 화면](docs/images/demo.gif)
 
-실제로 은행 서버를 끄고 켜는 화면입니다. 전체 흐름은 [시연 영상](docs/demo.mp4)(53초)에 있습니다.
+실제로 은행 서버를 끄고 켜는 화면입니다. [시연 영상(53초)](docs/demo.mp4) · [직접 실행](#실행) · [설계](docs/DESIGN.md) · [코드 설명](docs/CODE_GUIDE.md) · [실험 결과](docs/RESULTS.md)
+
+<!-- summary:start (scripts/make-results-doc.py가 채운다. 손으로 고치지 않는다) -->
+<table>
+<tr>
+<td align="center" width="25%"><b>84.7%</b><br>은행이 멈춘 동안 결제된 비율</td>
+<td align="center" width="25%"><b>0원</b><br>두 번 쓰기 공격에 잃은 돈</td>
+<td align="center" width="25%"><b>0번</b><br>결제 321만 건 중 장부 오류</td>
+<td align="center" width="25%"><b>0.12초</b><br>은행이 꺼진 뒤 대신 내기까지</td>
+</tr>
+</table>
+<!-- summary:end -->
+
+가상 은행과 합성 결제로 돌린 실험입니다. 조건은 [실험 결과](#실험-결과)에 있습니다.
+
+</div>
 
 ## 어떤 문제인가
 
@@ -21,21 +44,12 @@
 
 ## 어떻게 푸나
 
+![평소에 한도를 나눠 주고, 은행이 멈추면 다른 은행이 대신 내고, 돌아오면 장부를 맞추는 세 단계](docs/images/how.svg)
+
 1. **평소에 조금 떼어 둡니다.** A은행은 고객 돈의 일부를 묶고, 그만큼 대신 내줘도 된다는 한도를 B은행과 C은행에 나눠 줍니다. 두 은행은 잔액을 몰라도 한도만 보고 결제할 수 있고, 한쪽이 모자라면 서로 빌립니다.
 2. **A은행이 답하지 않으면 B은행이, B은행도 멈추면 C은행이 냅니다.** 가게와 은행 사이의 중계 서버가 결제를 돌립니다.
 3. **중계 서버 3대 중 2대가 같은 결과를 적어야 결제가 끝납니다.** 한 대가 멈춰도 결제가 이어지고, 결제 하나의 결과가 둘로 갈라지지 않습니다.
 4. **A은행이 돌아오면 장부를 맞춥니다.** 다른 은행이 대신 낸 결제를 고객의 서명과 함께 보냅니다. A은행은 결제 번호를 맞춰 보고, 이미 뺀 돈은 또 빼지 않습니다.
-
-```mermaid
-flowchart LR
-    S["가게<br/>고객이 서명한 결제"] --> H["중계 서버 3대<br/>2대가 같은 결과를 적으면 확정"]
-    H -- "평소" --> A["A은행"]
-    H -- "A은행이 멈추면" --> B["B은행"]
-    H -- "B은행도 멈추면" --> C["C은행"]
-    A -- "평소에 한도 나눠 주기" --> B & C
-    B & C -- "돌아온 뒤 대신 낸 결제 알리기" --> A
-    D["창구"] --> A
-```
 
 ## 얼마까지 대신 내줄까
 
@@ -58,6 +72,11 @@ flowchart LR
 똑같은 장애와 똑같은 공격을 모든 방식에 넣었습니다.
 
 <!-- results:start (scripts/make-results-doc.py가 채운다. 손으로 고치지 않는다) -->
+![방식별로 은행이 멈춘 동안 결제된 비율과 공격에 잃은 돈](docs/images/results.svg)
+
+<details>
+<summary>표로 보기 (평소까지 합친 비율, 평소에 묶이는 돈 포함)</summary>
+
 | 대신 내주는 방식 | 은행이 멈춘 동안 결제된 비율 | 평소까지 합친 비율 | 두 번 쓰기 공격에 잃은 돈 | 평소에 묶이는 돈 |
 |---|---|---|---|---|
 | 대행 없음 | 0.5% | 88.4% | 0% | 0.0% |
@@ -66,6 +85,8 @@ flowchart LR
 | 마지막 잔액 | 96.2% | 99.2% | 46.63% | 0.0% |
 | 혼합 | 91.0% | 97.8% | 2.97% | 17.4% |
 | **예약 개선판** | 84.7% | 96.4% | 0% | 27.7% |
+
+</details>
 
 - **공격이 없다면 마지막 잔액이 가장 많이 결제해 줍니다.** 하지만 두 번 쓰기 공격을 받으면 공격한 고객 잔액의 47%를 잃습니다.
 - **예약 방식 두 가지는 공격에 잃은 돈이 0원입니다.** 다른 은행에 고객 잔액을 알려 주지도 않습니다. 대신 평소에 돈이 묶입니다.
@@ -85,8 +106,24 @@ flowchart LR
 
 - 실제 서버와 **같은 장부 코드**를 가상 시계 위에서 돌립니다. 은행이 꺼지고, 연결이 끊기고, 돌아오다가 또 멈추고, 중계 서버가 죽고, 메시지가 사라지거나 두 번 오는 일을 무작위로 섞습니다.
 - 끝날 때마다 고객 잔액, 은행끼리 줄 돈과 받을 돈, 떼어 둔 한도를 1원까지 검사합니다.
-- 이 검사로 개발 중에 실제 버그를 찾아 고쳤습니다. 은행이 겹쳐 온 같은 요청에 서로 다르게 답하는 경우입니다([결과 11절](docs/RESULTS.md#11-메시지-유실과-중복을-심하게-했을-때)).
 - 검사가 제대로 잡아내는지도 봤습니다. 안전장치를 일부러 끄면 [돈이 두 번 빠지는 오류](docs/RESULTS.md#4-안전장치를-하나씩-껐을-때)나 [서버마다 결과가 갈라지는 오류](docs/RESULTS.md#9-중계-서버를-3대로-늘린-효과)가 잡힙니다.
+
+### 실험으로 찾아 고친 문제
+
+| 있었던 일 | 이유 | 고친 방법 |
+|---|---|---|
+| 두 은행의 장부가 어긋남 | 겹쳐 온 같은 요청에 대행 은행이 서로 다르게 답함 | 스스로 승인하지 않았다고 답한 은행에도 취소를 남김 |
+| 중계 서버 한 대가 죽은 뒤 드물게 결제가 답을 못 받음 | 남은 두 대가 서로의 "처리 중" 표시에 막힘 | 맡지 못하면 표시를 바로 내리고 곧 다시 맡음 |
+| 다시 켠 은행이 곧바로 또 멈춤 | 밀린 취소 수백 건이 한꺼번에 몰림 | 한 번에 보내는 취소와 받는 요청 수를 제한 |
+
+## 코드에서 볼 곳
+
+| 파일 | 하는 일 |
+|---|---|
+| [HubFlow.java](server/src/main/java/dev/bankroaming/hub/HubFlow.java) | 결제 한 건의 순서. 중계 서버 과반 합의(Paxos)와 대행 은행으로 넘기기 |
+| [BankService.java](server/src/main/java/dev/bankroaming/bank/BankService.java) | 은행 장부. 두 번 빼지 않기, 한도 떼어 주고 돌려받기 |
+| [Net.java](server/src/main/java/dev/bankroaming/core/Net.java) | 서버끼리 주고받는 요청과 응답의 서명 확인 |
+| [World.java](server/src/main/java/dev/bankroaming/sim/World.java), [Checker.java](server/src/main/java/dev/bankroaming/sim/Checker.java) | 가상 시계와 네트워크, 1원까지 맞는지 검사 |
 
 ## 실행
 
@@ -110,7 +147,7 @@ mvn -f server/pom.xml package -DskipTests
 python lab/demo.py
 ```
 
-시험은 DB를 켠 상태에서 `mvn -f server/pom.xml test`로 돌립니다. 실험은 server 폴더에서 돌리고 CPU 4개에서 전부 약 4시간 걸립니다.
+시험은 DB를 켠 상태에서 `mvn -f server/pom.xml test`로 돌립니다. 실험은 server 폴더에서 돌리고 CPU 4개에서 전부 약 3시간 걸립니다.
 
 ```
 java -jar target/bank-roaming.jar sim mode=main seeds=2001..2400
@@ -149,4 +186,4 @@ python ../scripts/make-results-doc.py --readme
 - 서버끼리 서명은 확인하지만 내용을 암호화하지는 않습니다.
 - 손해가 났을 때 어느 은행이 책임질지는 기술로 정할 수 없는 문제입니다.
 
-자세한 내용은 [설계 8절](docs/DESIGN.md#8-한계)에 있습니다. MIT License
+자세한 내용은 [설계 8절](docs/DESIGN.md#8-한계)에 있습니다.

@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 588" role="img" aria-label="방식별 결제된 비율과 공격에 잃은 돈">
+<style>
+.bg{fill:#fff}text{font-family:Pretendard,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR","Noto Sans CJK KR",sans-serif;font-size:17px;fill:#465876}
+.t{font-size:20px;font-weight:700;fill:#12203a}.n{font-size:15px}.on{font-weight:700;fill:#12203a}
+.b{fill:#b4bdca}.b.on{fill:#257de0}.ax{stroke:#c9d0da;fill:none}
+@media(prefers-color-scheme:dark){.bg{fill:#0d1117}text{fill:#9fb0c6}.t,.on{fill:#f0f4fa}.b{fill:#566173}.b.on{fill:#338ced}.ax{stroke:#3a4452}}
+</style>
+<rect class="bg" width="740" height="588"/>
+<text x="16" y="34" class="t">은행이 멈춘 동안 결제된 비율</text><text x="16" y="58" class="n">높을수록 좋음</text>
+<text x="176" y="94" class="l" text-anchor="end">마지막 잔액</text>
+<path class="b" d="M190 77h438.6a4.0 4.0 0 0 1 4.0 4.0v14.0a4.0 4.0 0 0 1 -4.0 4.0h-438.6z"/>
+<text x="642.6" y="94" class="v">96.2%</text>
+<text x="176" y="128" class="l" text-anchor="end">혼합</text>
+<path class="b" d="M190 111h414.6a4.0 4.0 0 0 1 4.0 4.0v14.0a4.0 4.0 0 0 1 -4.0 4.0h-414.6z"/>
+<text x="618.6" y="128" class="v">91.0%</text>
+<text x="176" y="162" class="l on" text-anchor="end">예약 개선판</text>
+<path class="b on" d="M190 145h385.6a4.0 4.0 0 0 1 4.0 4.0v14.0a4.0 4.0 0 0 1 -4.0 4.0h-385.6z"/>
+<text x="589.6" y="162" class="v on">84.7%</text>
+<text x="176" y="196" class="l" text-anchor="end">고정 금액</text>
+<path class="b" d="M190 179h378.8a4.0 4.0 0 0 1 4.0 4.0v14.0a4.0 4.0 0 0 1 -4.0 4.0h-378.8z"/>
+<text x="582.8" y="196" class="v">83.2%</text>
+<text x="176" y="230" class="l" text-anchor="end">예약 한도</text>
+<path class="b" d="M190 213h360.9a4.0 4.0 0 0 1 4.0 4.0v14.0a4.0 4.0 0 0 1 -4.0 4.0h-360.9z"/>
+<text x="564.9" y="230" class="v">79.3%</text>
+<text x="176" y="264" class="l" text-anchor="end">대행 없음</text>
+<path class="b" d="M190 247h1.1a1.1 1.1 0 0 1 1.1 1.1v19.8a1.1 1.1 0 0 1 -1.1 1.1h-1.1z"/>
+<text x="202.2" y="264" class="v">0.5%</text>
+<path class="ax" d="M190 74V272"/>
+<text x="16" y="328" class="t">두 번 쓰기 공격에 잃은 돈</text><text x="16" y="352" class="n">낮을수록 좋음. 공격한 고객의 잔액 합계 대비</text>
+<text x="176" y="388" class="l" text-anchor="end">마지막 잔액</text>
+<path class="b" d="M190 371h210.5a4.0 4.0 0 0 1 4.0 4.0v14.0a4.0 4.0 0 0 1 -4.0 4.0h-210.5z"/>
+<text x="414.5" y="388" class="v">46.6%</text>
+<text x="176" y="422" class="l" text-anchor="end">혼합</text>
+<path class="b" d="M190 405h9.7a4.0 4.0 0 0 1 4.0 4.0v14.0a4.0 4.0 0 0 1 -4.0 4.0h-9.7z"/>
+<text x="213.7" y="422" class="v">3.0%</text>
+<text x="176" y="456" class="l on" text-anchor="end">예약 개선판</text>
+<text x="200" y="456" class="v on">0%</text>
+<text x="176" y="490" class="l" text-anchor="end">고정 금액</text>
+<path class="b" d="M190 473h14.9a4.0 4.0 0 0 1 4.0 4.0v14.0a4.0 4.0 0 0 1 -4.0 4.0h-14.9z"/>
+<text x="218.9" y="490" class="v">4.1%</text>
+<text x="176" y="524" class="l" text-anchor="end">예약 한도</text>
+<text x="200" y="524" class="v">0%</text>
+<text x="176" y="558" class="l" text-anchor="end">대행 없음</text>
+<text x="200" y="558" class="v">0%</text>
+<path class="ax" d="M190 368V566"/>
+</svg>
